@@ -1,0 +1,1034 @@
+:root {
+  --accent: #7c6cff;
+  --accent-contrast: #ffffff;
+  color-scheme: dark;
+
+  --bg: #0b0b0f;
+  --panel-bg: #131318;
+  --panel-bg-2: #1a1a21;
+  --border: #2a2a33;
+  --text: #f2f2f5;
+  --text-muted: #93939f;
+  --canvas-bg: #0e0e13;
+  --checker-a: #17171d;
+  --checker-b: #1d1d24;
+  --sheet-paper: #6f6f78;
+  --cut-line: #ff8a8a; /* lighter than the printed red, which would sit on the grey sheet at about 1.2:1 contrast */
+  --danger: #ff5252;
+  --success: #2fd27a;
+  --warning: #ffb020;
+  --dot-idle: #5c5c68;
+
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --panel-bg: #f7f7f9;
+  --panel-bg-2: #ffffff;
+  --border: #e5e5ea;
+  --text: #17171c;
+  --text-muted: #75757f;
+  --canvas-bg: #f2f2f5;
+  --checker-a: #eeeef1;
+  --checker-b: #ffffff;
+  --sheet-paper: #ffffff;
+  --cut-line: #ff0000;
+  --success: #16a34a;
+  --warning: #d97706;
+  --dot-idle: #b4b4bd;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border);
+}
+
+.brand {
+  font-weight: 700;
+  font-size: 18px;
+}
+.brand span {
+  color: var(--accent);
+}
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.icon-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  background: var(--panel-bg);
+  color: var(--text);
+  border-radius: 9px;
+  width: 34px;
+  height: 34px;
+  font-size: 16px;
+  line-height: 1;
+  text-decoration: none;
+  cursor: pointer;
+}
+.icon-btn.small {
+  width: 28px;
+  height: 28px;
+  font-size: 16px;
+}
+.icon-btn:hover {
+  border-color: var(--accent);
+}
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  padding: 10px 20px 0;
+  border-bottom: 1px solid var(--border);
+}
+.tab {
+  border: none;
+  background: none;
+  padding: 10px 18px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  border-bottom: 2px solid transparent;
+}
+.tab.active {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+}
+.badge {
+  display: inline-block;
+  background: var(--panel-bg-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 1px 8px;
+  font-size: 12px;
+  margin-left: 4px;
+}
+
+.layout {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+
+.preview-panel {
+  position: relative;
+  flex: 1;
+  background: var(--canvas-bg);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.preview-host {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+  cursor: grab;
+}
+.preview-host.panning {
+  cursor: grabbing;
+}
+
+.viewport-inner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+.viewport-inner svg {
+  display: block;
+  background:
+    linear-gradient(45deg, var(--checker-a) 25%, transparent 25%, transparent 75%, var(--checker-a) 75%) 0 0/16px 16px,
+    linear-gradient(45deg, var(--checker-a) 25%, var(--checker-b) 25%, var(--checker-b) 75%, var(--checker-a) 75%) 8px 8px/16px 16px;
+  box-shadow: 0 2px 16px rgba(0, 0, 0, 0.35);
+  pointer-events: auto;
+}
+
+/* Screen-only: dims the sheet's page in dark mode; exports keep the rect's white fill attribute. */
+#viewportInner .sheet-paper {
+  fill: var(--sheet-paper);
+}
+/* The line keeps its true 0.15 mm width, so it is fine at any zoom. Only its colour changes with the
+   theme: pure red is nearly the brightness of the dark-mode sheet. */
+#viewportInner #cutlines path {
+  stroke: var(--cut-line);
+}
+
+.overlay-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.selection-outline {
+  position: absolute;
+  border: 1.5px solid var(--accent);
+  border-radius: 2px;
+  pointer-events: none;
+}
+/* Stickers selected along with the main one (it alone gets the resize handles). */
+.selection-outline.also-selected {
+  border-style: dashed;
+  opacity: 0.85;
+}
+.resize-handle {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  margin: -7px;
+  background: var(--accent);
+  border: 2px solid var(--accent-contrast);
+  border-radius: 50%;
+  pointer-events: auto;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+}
+.resize-handle.nw, .resize-handle.se { cursor: nwse-resize; }
+.resize-handle.ne, .resize-handle.sw { cursor: nesw-resize; }
+
+.delete-btn {
+  position: absolute;
+  transform: translate(-50%, -130%);
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--danger);
+  color: #fff;
+  border: 2px solid var(--accent-contrast);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  pointer-events: auto;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+}
+
+.dim-readout {
+  position: absolute;
+  transform: translate(-50%, 8px);
+  background: var(--panel-bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 12px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  pointer-events: auto;
+  cursor: text;
+  white-space: nowrap;
+}
+.dim-readout input {
+  width: 46px;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  font-size: 12px;
+  text-align: right;
+  outline: none;
+}
+
+.dropzone {
+  position: absolute;
+  inset: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 2px dashed var(--border);
+  border-radius: 14px;
+  background: var(--panel-bg);
+  cursor: pointer;
+  color: var(--text-muted);
+}
+.dropzone-icon {
+  font-size: 28px;
+  color: var(--accent);
+}
+.dropzone-text {
+  font-weight: 600;
+  color: var(--text);
+}
+.dropzone-sub {
+  font-size: 12px;
+}
+
+.zoom-controls {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--panel-bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 5px;
+}
+.zoom-fit-btn {
+  border: none;
+  background: none;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 0 10px;
+  cursor: pointer;
+}
+
+.thumb-strip {
+  display: flex;
+  gap: 8px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border);
+  overflow-x: auto;
+}
+.thumb {
+  position: relative;
+  flex-shrink: 0;
+  width: 56px;
+  height: 56px;
+  border-radius: 10px;
+  border: 2px solid var(--border);
+  background-color: var(--panel-bg);
+  background-size: contain;
+  background-repeat: no-repeat;
+  background-position: center;
+  cursor: pointer;
+}
+.thumb.active {
+  border-color: var(--accent);
+}
+.thumb-add {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-style: dashed;
+  color: var(--text-muted);
+  font-size: 22px;
+  line-height: 1;
+}
+.thumb-add:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.thumb-remove {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--danger);
+  color: #fff;
+  border: none;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.control-panel {
+  width: 320px;
+  flex-shrink: 0;
+  border-left: 1px solid var(--border);
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.control-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 18px 20px;
+}
+
+.panel-block {
+  padding-bottom: 18px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--border);
+}
+.panel-block:last-child {
+  border-bottom: none;
+}
+
+.block-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-bottom: 10px;
+}
+
+.field-label {
+  display: block;
+  font-size: 13px;
+  color: var(--text-muted);
+  margin-bottom: 0;
+}
+.field-label input[type="range"] {
+  width: 100%;
+  margin-top: 6px;
+  accent-color: var(--accent);
+}
+.field-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.field-inline input[type="number"] {
+  width: 64px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font-size: 13px;
+  background: var(--panel-bg);
+  color: var(--text);
+}
+
+select {
+  display: block;
+  width: 100%;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  font-size: 14px;
+  background: var(--panel-bg);
+  color: var(--text);
+}
+
+.size-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.size-row label {
+  flex: 1;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.size-row input {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  font-size: 14px;
+  background: var(--panel-bg);
+  color: var(--text);
+}
+.lock-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  background: var(--panel-bg);
+  color: var(--text);
+  border-radius: 9px;
+  width: 37px;
+  height: 37px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.lock-btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.paper-type-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.paper-group-title {
+  grid-column: 1 / -1;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.paper-group-title:not(:first-child) {
+  margin-top: 4px;
+}
+.paper-swatch {
+  border: 2px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 6px;
+  background: var(--panel-bg);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+}
+.paper-swatch.active {
+  border-color: var(--accent);
+}
+.paper-swatch-color {
+  width: 100%;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid rgba(127, 127, 127, 0.35);
+}
+.paper-swatch-label {
+  font-size: 11px;
+  text-align: center;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+  cursor: pointer;
+}
+.checkbox-row input {
+  accent-color: var(--accent);
+  width: 15px;
+  height: 15px;
+}
+.hint-text {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+/* What to do before printing on stock the cutter can't read marks on (holographic, clear). */
+.marks-tip {
+  margin-top: 0;
+  padding-left: 8px;
+  border-left: 2px solid var(--accent);
+  color: var(--text);
+}
+.marks-tip summary {
+  cursor: pointer;
+}
+.marks-tip details[open] > div {
+  margin-top: 4px;
+  color: var(--text-muted);
+}
+
+.segmented {
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  overflow: hidden;
+}
+.segmented button {
+  flex: 1;
+  border: none;
+  background: var(--panel-bg);
+  color: var(--text-muted);
+  padding: 9px 0;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.segmented button.active {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.file-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.file-row-buttons {
+  display: flex;
+  gap: 6px;
+}
+.file-name {
+  font-size: 13px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.btn-primary,
+.btn-secondary {
+  border: none;
+  border-radius: 9px;
+  padding: 10px 16px;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-primary {
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+.btn-primary:hover {
+  filter: brightness(1.08);
+}
+.btn-secondary {
+  background: var(--panel-bg);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+/* Send to Cutter while a job runs: the stop button. A fixed bright red in both themes, with white
+   text at about 5:1 contrast, so it reads as "stop" at a glance. */
+.btn-primary.btn-abort {
+  background: #dc1414;
+  color: #ffffff;
+}
+.btn-primary.btn-abort:hover {
+  background: #f01818;
+  filter: none;
+}
+.btn-primary:disabled,
+.btn-secondary:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.small {
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.bottom-bar {
+  border-top: 1px solid var(--border);
+  padding: 14px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.summary {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.export-buttons {
+  display: flex;
+  gap: 10px;
+}
+.export-buttons button {
+  flex: 1;
+  padding-inline: 8px;
+  white-space: nowrap;
+}
+/* A rarely-used action: reads as a link under the main buttons rather than competing with them. */
+.link-btn {
+  align-self: center;
+  background: none;
+  border: none;
+  padding: 2px 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.link-btn:hover:not(:disabled) {
+  color: var(--text);
+}
+.link-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.cutter-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text);
+  margin-bottom: 8px;
+}
+.cutter-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cutter-buttons + .cutter-buttons {
+  margin-top: 6px;
+}
+.cutter-manual-btn {
+  margin-top: 8px;
+}
+.jog-pad {
+  margin-top: 10px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+}
+.jog-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 44px);
+  gap: 4px;
+  justify-content: center;
+  margin: 10px 0 4px;
+}
+.jog-grid button {
+  padding: 6px 0;
+}
+.cutter-buttons button {
+  white-space: nowrap;
+}
+.raw-block {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+.raw-input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 8px 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-bg);
+  color: var(--text);
+  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  resize: vertical;
+}
+.raw-reply {
+  margin: 8px 0 0;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--panel-bg-2);
+  color: var(--text);
+  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.cutter-material {
+  margin: 0 0 8px;
+}
+.cutter-speed {
+  display: block;
+  margin-bottom: 10px;
+}
+.cutter-speed-default {
+  color: var(--text-muted);
+}
+.cutter-error {
+  color: var(--danger);
+  word-break: break-word;
+}
+
+#printArea {
+  display: none;
+}
+
+@media print {
+  @page {
+    margin: 0;
+  }
+  /* Dark mode is a screen-preview convenience only — the printed page must always be on a
+     white backdrop, regardless of theme, or a dark --bg would bleed through as printed black
+     ink anywhere the sticker SVG itself is transparent (a "Clear" paper sticker, or the margin
+     around it on the page). */
+  :root {
+    color-scheme: light; /* no dark canvas under the page when printing from dark mode */
+  }
+  html, body {
+    background: white !important;
+  }
+  body > *:not(#printArea) {
+    display: none !important;
+  }
+  #printArea {
+    display: block !important;
+    background: white;
+  }
+  #printArea svg {
+    display: block;
+  }
+  /* The sheet preview's page is grey on screen in dark mode (#viewportInner .sheet-paper); a
+     printed page is always white. */
+  .sheet-paper {
+    fill: white !important;
+  }
+}
+.block-title-note {
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* ---- unsupported browser alert ---- */
+.browser-alert-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.7);
+}
+
+.browser-alert {
+  max-width: 480px;
+  width: 100%;
+  padding: 28px 24px;
+  border: 2px solid var(--danger);
+  border-radius: 12px;
+  background: var(--panel-bg);
+  color: var(--text);
+  text-align: center;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+}
+
+.browser-alert-icon {
+  font-size: 48px;
+  line-height: 1;
+  color: var(--danger);
+}
+
+.browser-alert h2 {
+  margin: 12px 0 8px;
+  font-size: 22px;
+  color: var(--danger);
+}
+
+.browser-alert p {
+  margin: 0 0 20px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+.browser-alert-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
+}
+
+.browser-alert-actions a {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* A warning to read and dismiss, as opposed to the unsupported-browser alert, which blocks. */
+.browser-alert.is-warning {
+  border-color: var(--warning);
+}
+.browser-alert.is-warning .browser-alert-icon,
+.browser-alert.is-warning h2 {
+  color: var(--warning);
+}
+
+/* ---- Cutter connection: status dot, top-bar pill, connect dialog ---- */
+
+.status-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--dot-idle);
+  transition: background-color 0.2s, box-shadow 0.2s;
+}
+[data-state="connecting"] > .status-dot {
+  background: var(--warning);
+  animation: dot-pulse 1s ease-in-out infinite;
+}
+[data-state="connected"] > .status-dot {
+  background: var(--success);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 25%, transparent);
+}
+[data-state="busy"] > .status-dot {
+  background: var(--success);
+  animation: dot-pulse 1.4s ease-in-out infinite;
+}
+[data-state="error"] > .status-dot {
+  background: var(--danger);
+}
+@keyframes dot-pulse {
+  50% { opacity: 0.35; }
+}
+
+.cutter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 14px 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel-bg);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.cutter-pill:hover {
+  border-color: var(--accent);
+}
+.cutter-pill[data-state="connected"],
+.cutter-pill[data-state="busy"] {
+  border-color: color-mix(in srgb, var(--success) 45%, var(--border));
+}
+.cutter-pill .link-icon {
+  color: var(--text-muted);
+}
+.cutter-pill:not([data-link="usb"]) .link-icon-usb,
+.cutter-pill[data-link="usb"] .link-icon-bt {
+  display: none;
+}
+
+.cutter-dialog {
+  width: min(440px, calc(100vw - 32px));
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--panel-bg-2);
+  color: var(--text);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+}
+.cutter-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.45);
+}
+.dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 16px 14px 20px;
+  border-bottom: 1px solid var(--border);
+}
+.dialog-header h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+.dialog-close {
+  display: flex;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  padding: 4px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.dialog-close:hover {
+  color: var(--text);
+  background: var(--panel-bg);
+}
+.dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px 20px;
+}
+.dialog-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+.link-toggle {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--panel-bg);
+  border: 1px solid var(--border);
+}
+.link-toggle button {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 0;
+  border: none;
+  border-radius: 7px;
+  background: none;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.link-toggle button.active {
+  background: var(--panel-bg-2);
+  color: var(--text);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+.link-toggle button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.link-toggle button.active:disabled {
+  opacity: 1;
+}
+.dialog-main-btn {
+  width: 100%;
+  margin-top: 14px;
+  padding: 12px 16px;
+  font-size: 15px;
+}
+.dialog-hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  text-align: center;
+}
+.cutter-dialog .cutter-error {
+  margin: 0;
+}
+.cutter-device {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-bg);
+}
+.cutter-device > div {
+  flex: 1;
+  min-width: 0;
+}
+.cutter-device-name {
+  font-size: 14px;
+  font-weight: 600;
+}
+.cutter-device-detail {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+@media (max-width: 640px) {
+  #cutterPillText {
+    display: none;
+  }
+  .cutter-pill {
+    padding: 0 10px;
+  }
+}
