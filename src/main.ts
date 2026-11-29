@@ -7,7 +7,7 @@ import { SHEET_SIZES, nudgeIntoArea, packMixedSheet, stickerKeepout, type Keepou
 import { buildSingleStickerSVG, buildSheetSVG, type RenderOptions, type SheetItem } from "./lib/svgBuilder";
 import { bakeColorAdjust, COLOR_ADJUST_KEYS, isNoColorAdjust, NO_COLOR_ADJUST, type ColorAdjust } from "./lib/colorAdjust";
 import { getRegmarkKeepoutRects, REGMARK_ORIGIN_MM } from "./lib/regmarks";
-import { noCutZonesSVG, withNoCutZones } from "./lib/noCutZones";
+import { findRangeProblems, noCutZonesSVG, rangeProblemsSVG, rangeProblemsText, withNoCutZones, type RangeProblem } from "./lib/noCutZones";
 import { downloadBlob, downloadSvgString } from "./lib/download";
 import { parseStudio3, writeStudio3, type Studio3Document, type Studio3Placement } from "./lib/studio3";
 import { renderArtworkPng, studio3StickerFor, type Studio3Image } from "./lib/studio3Artwork";
@@ -194,6 +194,7 @@ const printBtn = document.getElementById("printBtn") as HTMLButtonElement;
 const printCutLinesToggle = document.getElementById("printCutLinesToggle") as HTMLInputElement;
 const marksTipEl = document.getElementById("marksTip") as HTMLDivElement;
 const sendToCutterBtn = document.getElementById("sendToCutterBtn") as HTMLButtonElement;
+const cutChecklistEl = document.getElementById("cutChecklist") as HTMLDivElement;
 const cutterStatusEl = document.getElementById("cutterStatus") as HTMLDivElement;
 const cutterConnectBtn = document.getElementById("cutterConnectBtn") as HTMLButtonElement;
 const cutterStatusRow = document.getElementById("cutterStatusRow") as HTMLDivElement;
@@ -404,9 +405,29 @@ function toScreenSVG(svgMarkup: string): string {
 
 /** The sheet as shown on screen: the printable SVG plus, when turned on, the no-cut zone overlay. */
 function screenSheetSVG(sheetSvg: string, sheet: SheetSize): string {
-  if (!state.showNoCutZones) return sheetSvg;
   const marks = state.regmarksEnabled ? getRegmarkKeepoutRects(sheet.widthMm, sheet.heightMm, state.regmarkStyle === "four_corner") : [];
-  return withNoCutZones(sheetSvg, noCutZonesSVG(sheet.widthMm, sheet.heightMm, packingMarginMm(), marks));
+  const zones = state.showNoCutZones ? noCutZonesSVG(sheet.widthMm, sheet.heightMm, packingMarginMm(), marks) : "";
+  // Out-of-range stickers are always outlined, even with the zone shading turned off.
+  return withNoCutZones(sheetSvg, zones + rangeProblemsSVG(rangeCheck.rects, rangeCheck.problems));
+}
+
+/** Last range check of the sheet (see checkRange); read by the screen SVG and the cutter button. */
+let rangeCheck: { rects: KeepoutRect[]; problems: (RangeProblem | null)[]; count: number } = { rects: [], problems: [], count: 0 };
+
+/** Bounding box of each placed sticker on the sheet, in mm, accounting for quarter turns. */
+function placementRects(placements: MixedPlacement[]): KeepoutRect[] {
+  return placements.flatMap((p) => {
+    const d = state.designs.find((dd) => dd.id === p.id)?.design;
+    if (!d) return [];
+    return [{ x: p.x, y: p.y, w: p.rotated ? d.actualHmm : d.actualWmm, h: p.rotated ? d.actualWmm : d.actualHmm }];
+  });
+}
+
+function checkRange(placements: MixedPlacement[], sheet: SheetSize) {
+  const rects = placementRects(placements);
+  const marks = state.regmarksEnabled ? getRegmarkKeepoutRects(sheet.widthMm, sheet.heightMm, state.regmarkStyle === "four_corner") : [];
+  const problems = findRangeProblems(rects, sheet.widthMm, sheet.heightMm, packingMarginMm(), marks);
+  rangeCheck = { rects, problems, count: problems.filter(Boolean).length };
 }
 
 function maxStickerDimMm(): number {
@@ -439,9 +460,6 @@ function pinnedRect(d: StickerDesign): KeepoutRect {
   return { x: d.pinned!.x, y: d.pinned!.y, w: d.design!.actualWmm, h: d.design!.actualHmm };
 }
 
-function rectsOverlap(a: KeepoutRect, b: KeepoutRect): boolean {
-  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
-}
 
 /**
  * Moves pinned stickers the least distance that puts them inside the area the cutter can reach
@@ -487,16 +505,6 @@ function computeSheetItems(sheet: SheetSize): { placements: MixedPlacement[]; it
 }
 
 /** Problems with where pinned stickers sit, for the sheet summary; "" when there are none. */
-function pinnedWarning(sheet: SheetSize): string {
-  const pinned = state.designs.filter((d) => d.design && d.pinned).map(pinnedRect);
-  const offSheet = pinned.filter((r) => r.x < 0 || r.y < 0 || r.x + r.w > sheet.widthMm || r.y + r.h > sheet.heightMm).length;
-  const marks = state.regmarksEnabled ? getRegmarkKeepoutRects(sheet.widthMm, sheet.heightMm, state.regmarkStyle === "four_corner") : [];
-  const onMarks = pinned.filter((r) => marks.some((m) => rectsOverlap(r, m))).length;
-  const parts: string[] = [];
-  if (offSheet > 0) parts.push(`${offSheet} off the sheet`);
-  if (onMarks > 0) parts.push(`${onMarks} too close to a registration mark — drag ${onMarks === 1 ? "it" : "them"} clear`);
-  return parts.join(", ");
-}
 
 /** Traces the sticker's artwork at its current size, or resizes the outline it was imported with. */
 function buildDesign(d: StickerDesign, aspectLocked = d.aspectLocked, driveBy = d.driveBy): DesignResult {
@@ -554,6 +562,7 @@ function render() {
   const sheet = currentSheet();
   const { placements, items } = computeSheetItems(sheet);
   state.lastPlacements = placements;
+  checkRange(placements, sheet);
   sheetCountBadge.textContent = String(placements.length);
 
   downloadSvgBtn.disabled = !hasImages;
@@ -596,8 +605,9 @@ function render() {
       overlayLayer.innerHTML = "";
       renderAlsoSelectedOutlines();
     }
-    const warning = pinnedWarning(sheet);
+    const warning = rangeProblemsText(rangeCheck.problems);
     summaryEl.textContent = `${placements.length} pcs on ${sheet.name}${warning ? ` · ${warning}` : ""}`;
+    summaryEl.classList.toggle("summary-warning", rangeCheck.count > 0);
   }
 }
 
@@ -1802,12 +1812,22 @@ function renderCutter() {
   cutterErrorEl.hidden = !c.error;
   cutterErrorEl.textContent = c.error ?? "";
 
+  // A one-line reminder that opens to the checks; shown once a cutter is connected, hidden mid-job.
+  cutChecklistEl.hidden = !c.session || !!c.job;
+
   // While a job runs this is the stop button: bright red with a white ✕, so it can't be missed.
   // (A 🛑 emoji is itself red and all but vanishes on the red button.)
   sendToCutterBtn.textContent = c.job ? "✕  Abort" : "Send to Cutter";
   sendToCutterBtn.classList.toggle("btn-abort", !!c.job);
-  sendToCutterBtn.title = c.job ? "Stops sending: the cutter finishes the outline it's cutting. Switch the cutter off to stop it at once." : "";
-  sendToCutterBtn.disabled = c.busyOp || (!c.job && (!c.session || state.designs.length === 0));
+  // With marks on, a sticker in a no-cut zone would cover a mark or fall outside what the cutter
+  // can reach, so the cut waits until it's moved (the summary line says which, in red).
+  const outOfRange = state.regmarksEnabled && rangeCheck.count > 0;
+  sendToCutterBtn.title = c.job
+    ? "Stops sending: the cutter finishes the outline it's cutting. Switch the cutter off to stop it at once."
+    : outOfRange
+      ? "Some stickers are outside the cutting area (outlined in red). Move them inside or make them smaller."
+      : "";
+  sendToCutterBtn.disabled = c.busyOp || (!c.job && (!c.session || state.designs.length === 0 || outOfRange));
 }
 
 type CutterLink = "usb" | "bluetooth";
