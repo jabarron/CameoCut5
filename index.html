@@ -7,7 +7,7 @@
     <link rel="manifest" href="%BASE_URL%manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="%BASE_URL%app-icon.svg" />
     <link rel="apple-touch-icon" href="%BASE_URL%app-icon-192.png" />
-    <meta name="theme-color" content="#1d1b26" />
+    <meta name="theme-color" content="#0f1b33" />
   </head>
   <body>
     <div id="app">
@@ -175,6 +175,11 @@
                 <button data-style="four_corner">Four-corner</button>
               </div>
               <div class="hint-text">Sheet-only; sticker placement automatically keeps clear of the marks. Standard works on virtually every Silhouette model; four-corner is only for the Cameo Pro MK-II, Cameo 5 Alpha, and Cameo 5 Alpha Plus.</div>
+              <label class="checkbox-row" style="margin-top: 10px;">
+                <input id="noCutZonesToggle" type="checkbox" checked />
+                Show areas stickers can't use
+              </label>
+              <div class="hint-text">Shades the page edge and the space around each mark. On screen only; it's never printed or cut.</div>
             </div>
 
             <div class="panel-block" id="cutterBlock">

@@ -7,6 +7,7 @@ import { SHEET_SIZES, nudgeIntoArea, packMixedSheet, stickerKeepout, type Keepou
 import { buildSingleStickerSVG, buildSheetSVG, type RenderOptions, type SheetItem } from "./lib/svgBuilder";
 import { bakeColorAdjust, COLOR_ADJUST_KEYS, isNoColorAdjust, NO_COLOR_ADJUST, type ColorAdjust } from "./lib/colorAdjust";
 import { getRegmarkKeepoutRects, REGMARK_ORIGIN_MM } from "./lib/regmarks";
+import { noCutZonesSVG, withNoCutZones } from "./lib/noCutZones";
 import { downloadBlob, downloadSvgString } from "./lib/download";
 import { parseStudio3, writeStudio3, type Studio3Document, type Studio3Placement } from "./lib/studio3";
 import { renderArtworkPng, studio3StickerFor, type Studio3Image } from "./lib/studio3Artwork";
@@ -79,6 +80,7 @@ interface AppState {
   sheetIndex: number;
   fillMode: FillMode;
   allowRotation: boolean; // let the packer turn stickers a quarter turn to fit more on the sheet
+  showNoCutZones: boolean; // shade the edge band and mark squares on screen (never printed)
   marginMm: number; // margin and sharp corners for the next sticker added: the last values chosen
   preserveSharpCorners: boolean;
   gapMm: number;
@@ -110,6 +112,7 @@ const state: AppState = {
   sheetIndex: 0,
   fillMode: "single",
   allowRotation: true,
+  showNoCutZones: true,
   marginMm: 1,
   preserveSharpCorners: false,
   gapMm: 4,
@@ -179,6 +182,7 @@ const gapValue = document.getElementById("gapValue") as HTMLSpanElement;
 
 const fillModeToggle = document.getElementById("fillModeToggle") as HTMLDivElement;
 const rotateToggle = document.getElementById("rotateToggle") as HTMLInputElement;
+const noCutZonesToggle = document.getElementById("noCutZonesToggle") as HTMLInputElement;
 const regmarksToggle = document.getElementById("regmarksToggle") as HTMLInputElement;
 const regmarkStyleToggle = document.getElementById("regmarkStyleToggle") as HTMLDivElement;
 
@@ -398,6 +402,13 @@ function toScreenSVG(svgMarkup: string): string {
   return svgMarkup.replace(/width="([\d.]+)mm"/, 'width="$1"').replace(/height="([\d.]+)mm"/, 'height="$1"');
 }
 
+/** The sheet as shown on screen: the printable SVG plus, when turned on, the no-cut zone overlay. */
+function screenSheetSVG(sheetSvg: string, sheet: SheetSize): string {
+  if (!state.showNoCutZones) return sheetSvg;
+  const marks = state.regmarksEnabled ? getRegmarkKeepoutRects(sheet.widthMm, sheet.heightMm, state.regmarkStyle === "four_corner") : [];
+  return withNoCutZones(sheetSvg, noCutZonesSVG(sheet.widthMm, sheet.heightMm, packingMarginMm(), marks));
+}
+
 function maxStickerDimMm(): number {
   const sheet = currentSheet();
   return Math.min(sheet.widthMm, sheet.heightMm) - 2 * packingMarginMm();
@@ -522,6 +533,7 @@ function render() {
     b.classList.toggle("active", (b as HTMLButtonElement).dataset.mode === state.fillMode);
   });
   rotateToggle.checked = state.allowRotation;
+  noCutZonesToggle.checked = state.showNoCutZones;
   regmarksToggle.checked = state.regmarksEnabled;
   renderMarksTip();
   regmarkStyleToggle.querySelectorAll("button").forEach((b) => {
@@ -565,7 +577,7 @@ function render() {
     summaryEl.textContent = `${fmtIn(sel.design.actualWmm)} × ${fmtIn(sel.design.actualHmm)} in`;
   } else if (state.activeTab === "sheet") {
     if (state.needsRefit) refitCamera(sheet.widthMm, sheet.heightMm);
-    viewportInner.innerHTML = toScreenSVG(buildSheetSVG(items, sheet, currentRegmarkStyle()));
+    viewportInner.innerHTML = toScreenSVG(screenSheetSVG(buildSheetSVG(items, sheet, currentRegmarkStyle()), sheet));
     applyCameraTransform();
     if (state.editingSelected && sel) {
       // A repack can reorder the copies, so stay on the one nearest where the selection was.
@@ -1096,7 +1108,7 @@ function startResize(e: PointerEvent, design: StickerDesign, hd: (typeof HANDLE_
     if (state.activeTab === "design") {
       viewportInner.innerHTML = toScreenSVG(buildSingleStickerSVG(design.design, renderOptionsFor(design)));
     } else {
-      viewportInner.innerHTML = toScreenSVG(buildSheetSVG(sheetItemsFor(state.lastPlacements), sheetAtStart, currentRegmarkStyle()));
+      viewportInner.innerHTML = toScreenSVG(screenSheetSVG(buildSheetSVG(sheetItemsFor(state.lastPlacements), sheetAtStart, currentRegmarkStyle()), sheetAtStart));
     }
     applyCameraTransform();
     renderOverlay(design);
@@ -1555,6 +1567,11 @@ fillModeToggle.addEventListener("click", (e) => {
   if (!btn) return;
   state.fillMode = btn.dataset.mode as FillMode;
   recompute();
+});
+
+noCutZonesToggle.addEventListener("change", () => {
+  state.showNoCutZones = noCutZonesToggle.checked;
+  render();
 });
 
 rotateToggle.addEventListener("change", () => {
