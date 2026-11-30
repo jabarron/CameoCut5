@@ -45,7 +45,9 @@ Learned on hardware (firmware V1.03, Bluetooth LE, 2026-11-30): connecting and i
 Its mark search answers after about **47-48 s**, longer than the 40 s other models get, so the
 app waits up to 120 s for it. With 40 s, each retry was sent while the cutter was still scanning
 and read the previous search's late answer. Besides `0` (found) and `-1` (not found), it once
-answered `1`; what that means isn't known yet.
+answered `1`; what that means isn't known yet. Started where a Cameo 4 starts (6 mm below the top-left mark) it
+answered `-1` every time; started at the sheet corner, 10 mm up and left of the mark, as
+inkscape-silhouette does, it scanned all three marks. That's now its default.
 
 ## macOS
 

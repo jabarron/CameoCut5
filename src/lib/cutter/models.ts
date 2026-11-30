@@ -145,7 +145,9 @@ export const CUTTER_MODELS: CutterModel[] = [
     // 0x0b4d), which is why tools that only look for 0x0b4d never find it. Upstream (Graphtec.py)
     // drives it with the Cameo 4 command set, caps pressure at 40, and reads both 3-mark (TB123) and
     // four-corner (TB124) registration. Its FG reply is e.g. "CAMEO 5 ALPHA V1.02".
-    // Scan tuning starts from the Cameo 4's values and is unconfirmed on hardware here.
+    // Mark search starts at the sheet corner, 10 mm up and left of the top-left mark, as upstream
+    // drives it (TB123,...,0,0). The Cameo 4's start (6 mm below the mark) got "-1" on every try on
+    // hardware (V1.03, BLE, 2026-11-30); from the corner it scanned all three marks.
     id: "silhouette-cameo5-alpha",
     manufacturer: "Silhouette",
     name: "Cameo 5 Alpha",
@@ -162,8 +164,8 @@ export const CUTTER_MODELS: CutterModel[] = [
     regmarkTimeoutMs: 120_000,
     regmarkArgOrder: "height_width",
     homeCommand: null,
-    regmarkScanOffsetMm: 6,
-    regmarkSearchMarginMm: 0,
+    regmarkScanOffsetMm: 0,
+    regmarkSearchMarginMm: 10,
     regmarkSearchStepsMm: [0, 2, 4, 6],
     retryAfterMissedMarks: true,
     pressureRange: [1, 40],
