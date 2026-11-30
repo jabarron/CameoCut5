@@ -1,9 +1,9 @@
 // Turns the packed sheet (the same SheetItem[] the SVG/PDF export uses) into cutter-ready paths,
 // and works out where those paths land on the device.
 
-import { cardRect, roundedRectContour } from "../backingCards";
+import { cardContour, type CardSpec } from "../backingCards";
 import { placedCutContours, type DesignResult } from "../design";
-import { boundingBox, type Contour, type Point } from "../geometry";
+import type { Contour, Point } from "../geometry";
 import { regmarkLayout } from "../regmarks";
 import type { SheetSize } from "../sheet";
 import type { CutterModel } from "./models";
@@ -99,15 +99,11 @@ export function buildCutPaths(items: PlacedDesign[], overcutMm = DEFAULT_OVERCUT
 }
 
 /**
- * Sheet-space paths for the backing cards: one rounded rectangle around each sticker's cut outline,
- * grown by borderMm. Cut after the kiss cut, through the backing.
+ * Sheet-space paths for the backing cards: one rounded rectangle (with an optional peel notch) per
+ * sticker, as laid out by the caller. Cut after the kiss cut, through the backing.
  */
-export function buildCardPaths(items: PlacedDesign[], borderMm: number, radiusMm: number, overcutMm = DEFAULT_OVERCUT_MM): Contour[] {
-  const cards = items.map((it) => {
-    const b = boundingBox(placedCutContours(it.design, it.x, it.y, it.rotated));
-    return roundedRectContour(cardRect({ x: b.minX, y: b.minY, w: b.maxX - b.minX, h: b.maxY - b.minY }, borderMm), radiusMm);
-  });
-  return orderPaths(cards).map((c) => closeWithOvercut(c, overcutMm));
+export function buildCardPaths(cards: CardSpec[], cornerRadiusMm: number, withNotch: boolean, overcutMm = DEFAULT_OVERCUT_MM): Contour[] {
+  return orderPaths(cards.map((c) => cardContour(c, cornerRadiusMm, withNotch))).map((c) => closeWithOvercut(c, overcutMm));
 }
 
 /** A small square for checking blade settings on a scrap sheet. */

@@ -1,13 +1,13 @@
 import "./style.css";
 import { extractAlphaMask, type RawMask } from "./lib/trace";
 import { prepareImportedArtwork, type ArtworkMask } from "./lib/artworkMask";
-import { computeDesign, scaleDesign, type DesignResult } from "./lib/design";
-import { translateContours } from "./lib/geometry";
+import { computeDesign, placedCutContours, scaleDesign, type DesignResult } from "./lib/design";
+import { translateContours, type Contour } from "./lib/geometry";
 import { SHEET_SIZES, nudgeIntoArea, packMixedSheet, stickerKeepout, type KeepoutRect, type MixedPlacement, type SheetSize } from "./lib/sheet";
 import { buildSingleStickerSVG, buildSheetSVG, type RenderOptions, type SheetItem } from "./lib/svgBuilder";
 import { bakeColorAdjust, COLOR_ADJUST_KEYS, isNoColorAdjust, NO_COLOR_ADJUST, type ColorAdjust } from "./lib/colorAdjust";
 import { getRegmarkKeepoutRects, REGMARK_ORIGIN_MM } from "./lib/regmarks";
-import { cardsOverlaySVG, DEFAULT_CARD_BORDER_MM, DEFAULT_CARD_RADIUS_MM, minGapForCards } from "./lib/backingCards";
+import { cardContour, cardSize, cardSpec, cardWasEnlarged, cardsOverlaySVG, DEFAULT_CARD_BORDER_MM, DEFAULT_CARD_RADIUS_MM, DEFAULT_FIXED_CARD_MM, type CardMode, type CardOptions, type CardSpec } from "./lib/backingCards";
 import { findRangeProblems, noCutZonesSVG, rangeProblemsSVG, rangeProblemsText, withNoCutZones, type RangeProblem } from "./lib/noCutZones";
 import { downloadBlob, downloadSvgString } from "./lib/download";
 import { parseStudio3, writeStudio3, type Studio3Document, type Studio3Placement } from "./lib/studio3";
@@ -74,6 +74,7 @@ interface StickerDesign {
   // `traced` turns true once the margin is changed: the outline is then traced like an upload's.
   imported: { base: DesignResult; studio3Index: number; artWidthMm: number | null; traced: boolean } | null;
   pinned: { x: number; y: number } | null; // its own spot on the sheet (top-left); the packer works around it
+  copies?: number; // how many of this sticker to place when the Quantity mode is Single (default 1)
 }
 
 interface AppState {
@@ -92,6 +93,11 @@ interface AppState {
   cutDepth: number | null; // AutoBlade depth chosen with the slider; null = the paper type's default
   backingCards: boolean; // second, through-the-backing cut: a rounded rectangle around every sticker
   cardBorderMm: number;
+  cardMode: CardMode; // "fit": each card fits its sticker; "fixed": every card is the same size
+  cardSquare: boolean; // fit mode: make each card square
+  cardWidthMm: number; // fixed mode
+  cardHeightMm: number;
+  cardNotch: boolean; // semicircular peel notch in one edge of each card
   cardPressure: number;
   cardDepth: number;
   cardPasses: number;
@@ -130,6 +136,11 @@ const state: AppState = {
   cutDepth: null,
   backingCards: false,
   cardBorderMm: DEFAULT_CARD_BORDER_MM,
+  cardMode: "fit",
+  cardSquare: false,
+  cardWidthMm: DEFAULT_FIXED_CARD_MM.w,
+  cardHeightMm: DEFAULT_FIXED_CARD_MM.h,
+  cardNotch: true,
   cardPressure: 25,
   cardDepth: 7,
   cardPasses: 2,
@@ -203,6 +214,19 @@ const noCutZonesToggle = document.getElementById("noCutZonesToggle") as HTMLInpu
 const cardsToggle = document.getElementById("cardsToggle") as HTMLInputElement;
 const cardsOptions = document.getElementById("cardsOptions") as HTMLDivElement;
 const cardsNote = document.getElementById("cardsNote") as HTMLDivElement;
+const cardModeToggle = document.getElementById("cardModeToggle") as HTMLDivElement;
+const cardFitOptions = document.getElementById("cardFitOptions") as HTMLDivElement;
+const cardFixedOptions = document.getElementById("cardFixedOptions") as HTMLDivElement;
+const cardSquareToggle = document.getElementById("cardSquareToggle") as HTMLInputElement;
+const cardPresetSelect = document.getElementById("cardPresetSelect") as HTMLSelectElement;
+const cardCustomRow = document.getElementById("cardCustomRow") as HTMLDivElement;
+const cardWidthInput = document.getElementById("cardWidthInput") as HTMLInputElement;
+const cardHeightInput = document.getElementById("cardHeightInput") as HTMLInputElement;
+const cardNotchToggle = document.getElementById("cardNotchToggle") as HTMLInputElement;
+const copiesInput = document.getElementById("copiesInput") as HTMLInputElement;
+const fillStickerBtn = document.getElementById("fillStickerBtn") as HTMLButtonElement;
+const copiesNote = document.getElementById("copiesNote") as HTMLDivElement;
+const cutEstimateEl = document.getElementById("cutEstimate") as HTMLDivElement;
 const cardBorderSlider = document.getElementById("cardBorderSlider") as HTMLInputElement;
 const cardBorderValue = document.getElementById("cardBorderValue") as HTMLSpanElement;
 const cardPressureSlider = document.getElementById("cardPressureSlider") as HTMLInputElement;
@@ -467,21 +491,32 @@ function toScreenSVG(svgMarkup: string): string {
   return svgMarkup.replace(/width="([\d.]+)mm"/, 'width="$1"').replace(/height="([\d.]+)mm"/, 'height="$1"');
 }
 
-/** Extra room around every sticker for its backing card; 0 when cards are off. */
-function cardBorder(): number {
-  return state.backingCards ? state.cardBorderMm : 0;
+function cardOptions(): CardOptions {
+  return { mode: state.cardMode, borderMm: state.cardBorderMm, square: state.cardSquare, fixedWmm: state.cardWidthMm, fixedHmm: state.cardHeightMm };
 }
 
-/** The gap packing uses: wide enough that neighbouring cards don't overlap or share a cut line. */
+/** The gap packing uses between stickers (or between cards, when backing cards are on, which mustn't share a cut line). */
 function packGapMm(): number {
-  return state.backingCards ? Math.max(state.gapMm, minGapForCards(state.cardBorderMm)) : state.gapMm;
+  return state.backingCards ? Math.max(state.gapMm, 1) : state.gapMm;
 }
 
-/** The squares around the registration marks that stickers keep out of (a card must clear them too). */
+/** The squares around the registration marks that stickers keep out of. */
 function markZones(sheet: SheetSize): KeepoutRect[] {
-  if (!state.regmarksEnabled) return [];
-  const b = cardBorder();
-  return getRegmarkKeepoutRects(sheet.widthMm, sheet.heightMm, state.regmarkStyle === "four_corner").map((r) => ({ x: r.x - b, y: r.y - b, w: r.w + 2 * b, h: r.h + 2 * b }));
+  return state.regmarksEnabled ? getRegmarkKeepoutRects(sheet.widthMm, sheet.heightMm, state.regmarkStyle === "four_corner") : [];
+}
+
+/** A sticker as placed, with the backing card around it. */
+function cardSpecFor(design: DesignResult, x: number, y: number, rotated: boolean): CardSpec {
+  const w = rotated ? design.actualHmm : design.actualWmm;
+  const h = rotated ? design.actualWmm : design.actualHmm;
+  return cardSpec(x, y, w, h, cardOptions());
+}
+
+/** How far a card reaches past its sticker on each axis (both 0 with cards off). */
+function cardReach(design: DesignResult, rotated = false): { ox: number; oy: number } {
+  if (!state.backingCards) return { ox: 0, oy: 0 };
+  const { sticker, card } = cardSpecFor(design, 0, 0, rotated);
+  return { ox: sticker.x - card.x, oy: sticker.y - card.y };
 }
 
 /** The sheet as shown on screen: the printable SVG plus, when turned on, the no-cut zone overlay. */
@@ -489,27 +524,27 @@ function screenSheetSVG(sheetSvg: string, sheet: SheetSize): string {
   const marks = markZones(sheet);
   const zones = state.showNoCutZones ? noCutZonesSVG(sheet.widthMm, sheet.heightMm, packingMarginMm(), marks) : "";
   // Out-of-range stickers are always outlined, even with the zone shading turned off.
-  const cards = state.backingCards ? cardsOverlaySVG(rangeCheck.rects, state.cardBorderMm, DEFAULT_CARD_RADIUS_MM) : "";
+  const cards = state.backingCards ? cardsOverlaySVG(rangeCheck.cards, DEFAULT_CARD_RADIUS_MM, state.cardNotch) : "";
   return withNoCutZones(sheetSvg, zones + cards + rangeProblemsSVG(rangeCheck.rects, rangeCheck.problems));
 }
 
 /** Last range check of the sheet (see checkRange); read by the screen SVG and the cutter button. */
-let rangeCheck: { rects: KeepoutRect[]; problems: (RangeProblem | null)[]; count: number } = { rects: [], problems: [], count: 0 };
+let rangeCheck: { rects: KeepoutRect[]; cards: CardSpec[]; problems: (RangeProblem | null)[]; count: number } = { rects: [], cards: [], problems: [], count: 0 };
 
-/** Bounding box of each placed sticker on the sheet, in mm, accounting for quarter turns. */
-function placementRects(placements: MixedPlacement[]): KeepoutRect[] {
+/** Each placed sticker's box and, with backing cards on, the card around it, in mm and accounting for quarter turns. */
+function placementSpecs(placements: MixedPlacement[]): CardSpec[] {
   return placements.flatMap((p) => {
     const d = state.designs.find((dd) => dd.id === p.id)?.design;
-    if (!d) return [];
-    return [{ x: p.x, y: p.y, w: p.rotated ? d.actualHmm : d.actualWmm, h: p.rotated ? d.actualWmm : d.actualHmm }];
+    return d ? [cardSpecFor(d, p.x, p.y, p.rotated)] : [];
   });
 }
 
 function checkRange(placements: MixedPlacement[], sheet: SheetSize) {
-  const rects = placementRects(placements);
-  const marks = markZones(sheet);
-  const problems = findRangeProblems(rects, sheet.widthMm, sheet.heightMm, packingMarginMm(), marks);
-  rangeCheck = { rects, problems, count: problems.filter(Boolean).length };
+  const specs = placementSpecs(placements);
+  // With cards on it's the card that has to stay inside the cuttable area, not just the sticker.
+  const rects = specs.map((c) => (state.backingCards ? c.card : c.sticker));
+  const problems = findRangeProblems(rects, sheet.widthMm, sheet.heightMm, packingMarginMm(), markZones(sheet));
+  rangeCheck = { rects, cards: specs, problems, count: problems.filter(Boolean).length };
 }
 
 function maxStickerDimMm(): number {
@@ -523,8 +558,7 @@ function maxStickerDimMm(): number {
  * little further in than that; the corner keepouts separately keep art clear of the marks.
  */
 function packingMarginMm(): number {
-  const base = state.regmarksEnabled ? Math.max(state.sheetMarginMm, REGMARK_ORIGIN_MM + 2) : state.sheetMarginMm;
-  return base + cardBorder(); // a backing card goes out past the sticker, and must stay inside too
+  return state.regmarksEnabled ? Math.max(state.sheetMarginMm, REGMARK_ORIGIN_MM + 2) : state.sheetMarginMm;
 }
 
 /** Resolves placements to renderable SheetItems, in the same order. */
@@ -557,9 +591,11 @@ function fitPinnedToSheet(sheet: SheetSize): number {
     if (!d.pinned) continue;
     const w = d.design?.actualWmm ?? d.widthMm;
     const h = d.design?.actualHmm ?? d.heightMm;
-    const at = nudgeIntoArea({ x: d.pinned.x, y: d.pinned.y, w, h }, sheet, packingMarginMm(), marks);
-    if (at.x !== d.pinned.x || at.y !== d.pinned.y) {
-      d.pinned = at;
+    // With backing cards on it's the card that has to fit, so nudge that and put the sticker back inside it.
+    const { ox, oy } = d.design ? cardReach(d.design) : { ox: 0, oy: 0 };
+    const at = nudgeIntoArea({ x: d.pinned.x - ox, y: d.pinned.y - oy, w: w + 2 * ox, h: h + 2 * oy }, sheet, packingMarginMm(), marks);
+    if (Math.abs(at.x + ox - d.pinned.x) > 1e-9 || Math.abs(at.y + oy - d.pinned.y) > 1e-9) {
+      d.pinned = { x: at.x + ox, y: at.y + oy };
       moved++;
     }
   }
@@ -570,20 +606,36 @@ function fitPinnedToSheet(sheet: SheetSize): number {
  * Lays the current designs out on the current sheet and resolves each placement to a renderable
  * SheetItem. Pinned stickers stay where they are; the rest are packed into the space around them.
  */
-function computeSheetItems(sheet: SheetSize): { placements: MixedPlacement[]; items: SheetItem[] } {
+function computeSheetItems(sheet: SheetSize, copiesOverride?: { id: string; copies: number }): { placements: MixedPlacement[]; items: SheetItem[] } {
   fitPinnedToSheet(sheet);
   const ready = state.designs.filter((d) => d.design);
   const pinned = ready.filter((d) => d.pinned);
-  const mixedItems = ready.filter((d) => !d.pinned).map((d) => ({ id: d.id, widthMm: d.design!.actualWmm, heightMm: d.design!.actualHmm }));
+  // With backing cards on the packer places whole cards (each sticker's card-sized box), so they
+  // can't overlap; the sticker is then moved to the middle of its card.
+  const boxFor = (d: StickerDesign) => (state.backingCards ? cardSize(d.design!.actualWmm, d.design!.actualHmm, cardOptions()) : { w: d.design!.actualWmm, h: d.design!.actualHmm });
+  const copiesOf = (d: StickerDesign) => (state.fillMode === "single" ? Math.max(1, Math.floor(copiesOverride?.id === d.id ? copiesOverride.copies : (d.copies ?? 1))) : 1);
+  const mixedItems = ready
+    .filter((d) => !d.pinned)
+    .flatMap((d) => {
+      const { w, h } = boxFor(d);
+      return Array.from({ length: copiesOf(d) }, () => ({ id: d.id, widthMm: w, heightMm: h }));
+    });
   // Registration marks only occupy small squares at their corners, not a full-width/height band —
   // route packing around just those squares rather than shrinking the whole usable area from
   // every edge (see getRegmarkKeepoutRects).
   const keepouts = markZones(sheet);
-  for (const d of pinned) keepouts.push(stickerKeepout(pinnedRect(d), packGapMm()));
-  const placements: MixedPlacement[] = [
-    ...pinned.map((d) => ({ id: d.id, x: d.pinned!.x, y: d.pinned!.y, rotated: false })),
-    ...packMixedSheet(sheet, mixedItems, packGapMm(), packingMarginMm(), state.fillMode, keepouts, state.allowRotation),
-  ];
+  for (const d of pinned) {
+    const { ox, oy } = cardReach(d.design!);
+    const r = pinnedRect(d);
+    keepouts.push(stickerKeepout({ x: r.x - ox, y: r.y - oy, w: r.w + 2 * ox, h: r.h + 2 * oy }, packGapMm()));
+  }
+  const packed = packMixedSheet(sheet, mixedItems, packGapMm(), packingMarginMm(), state.fillMode, keepouts, state.allowRotation).map((p) => {
+    const d = state.designs.find((dd) => dd.id === p.id)?.design;
+    if (!d || !state.backingCards) return p;
+    const { ox, oy } = cardReach(d, p.rotated);
+    return { ...p, x: p.x + ox, y: p.y + oy };
+  });
+  const placements: MixedPlacement[] = [...pinned.map((d) => ({ id: d.id, x: d.pinned!.x, y: d.pinned!.y, rotated: false })), ...packed];
   return { placements, items: sheetItemsFor(placements) };
 }
 
@@ -608,9 +660,30 @@ function recompute() {
 }
 
 // ---- rendering ----
+const CARD_PRESETS_IN: Record<string, [number, number]> = { "2.5x3.5": [2.5, 3.5], "3x4": [3, 4], "4x6": [4, 6] };
+let cardCustomChosen = false;
+
+function cardPresetKey(): string {
+  if (cardCustomChosen) return "custom";
+  const long = Math.max(state.cardWidthMm, state.cardHeightMm) / 25.4;
+  const short = Math.min(state.cardWidthMm, state.cardHeightMm) / 25.4;
+  const hit = Object.entries(CARD_PRESETS_IN).find(([, [w, h]]) => Math.abs(Math.min(w, h) - short) < 0.01 && Math.abs(Math.max(w, h) - long) < 0.01);
+  return hit ? hit[0] : "custom";
+}
+
 function renderCards() {
   cardsToggle.checked = state.backingCards;
   cardsOptions.hidden = !state.backingCards;
+  cardModeToggle.querySelectorAll("button").forEach((b) => b.classList.toggle("active", (b as HTMLButtonElement).dataset.cardMode === state.cardMode));
+  cardFitOptions.hidden = state.cardMode !== "fit";
+  cardFixedOptions.hidden = state.cardMode !== "fixed";
+  cardSquareToggle.checked = state.cardSquare;
+  cardNotchToggle.checked = state.cardNotch;
+  const key = cardPresetKey();
+  cardPresetSelect.value = key;
+  cardCustomRow.hidden = key !== "custom";
+  if (document.activeElement !== cardWidthInput) cardWidthInput.value = (state.cardWidthMm / 25.4).toFixed(2);
+  if (document.activeElement !== cardHeightInput) cardHeightInput.value = (state.cardHeightMm / 25.4).toFixed(2);
   cardBorderSlider.value = String(state.cardBorderMm);
   cardBorderValue.textContent = String(state.cardBorderMm);
   cardPressureSlider.value = String(state.cardPressure);
@@ -619,10 +692,126 @@ function renderCards() {
   cardDepthValue.textContent = String(state.cardDepth);
   cardPassesSlider.value = String(state.cardPasses);
   cardPassesValue.textContent = String(state.cardPasses);
-  const gap = packGapMm();
-  cardsNote.textContent =
-    `Cards are cut last. Stickers are spaced at least ${gap.toFixed(1)} mm apart${gap > state.gapMm ? " (more than your Gap setting, so the cards fit)" : ""}, and a ${state.cardBorderMm} mm band is kept clear along the page edge and marks. ` +
-    `Try these values on a scrap sheet first: raise pressure or passes until the card drops out, but lower them if the cutter starts to lift or drag the mat.`;
+  const opts = cardOptions();
+  const enlarged = state.designs.filter((d) => d.design && cardWasEnlarged(d.design.actualWmm, d.design.actualHmm, opts)).length;
+  const notes = [
+    `Cards are cut last, ${packGapMm().toFixed(1)} mm apart (the Gap setting, at least 1 mm).`,
+    enlarged > 0 ? `${enlarged} sticker${enlarged === 1 ? " is" : "s are"} too big for the fixed size, so ${enlarged === 1 ? "its card is" : "their cards are"} made bigger.` : "",
+    state.cardNotch ? `The peel notch goes on the side with the most backing, and needs about ${state.cardMode === "fit" ? "5 mm of border for a full-size one (less backing gives a smaller notch, none under 2.5 mm)" : "room around the sticker"}. It never touches the kiss cut.` : "",
+    "Try the through-cut values on a scrap sheet first: raise pressure or passes until the card drops out, and lower them if the cutter lifts or drags the mat.",
+  ];
+  cardsNote.textContent = notes.filter(Boolean).join(" ");
+}
+
+function renderCopies() {
+  const sel = selectedDesign();
+  const usable = !!sel && !sel.pinned && state.fillMode === "single";
+  copiesInput.disabled = !usable;
+  fillStickerBtn.disabled = !usable || !sel?.design;
+  copiesInput.value = String(sel?.copies ?? 1);
+  copiesNote.textContent = !sel
+    ? "Upload an image first."
+    : sel.pinned
+      ? "A sticker kept at its own spot (from a Studio file) is placed once."
+      : state.fillMode !== "single"
+        ? "Quantity is set to Fill sheet, which fills the page with every design. Switch to Single to choose copies."
+        : "Fill only counts copies that fit, with their backing card if that's on.";
+}
+
+/**
+ * Sets the selected sticker's copies to the most that fit on the sheet together with everything
+ * else (and with backing cards, if on): the most, by trying bigger and bigger counts.
+ */
+function fillSheetWithSelected() {
+  const sel = selectedDesign();
+  if (!sel?.design || sel.pinned || state.fillMode !== "single") return;
+  const sheet = currentSheet();
+  const { w, h } = state.backingCards ? cardSize(sel.design.actualWmm, sel.design.actualHmm, cardOptions()) : { w: sel.design.actualWmm, h: sel.design.actualHmm };
+  const usableArea = Math.max(0, sheet.widthMm - 2 * packingMarginMm()) * Math.max(0, sheet.heightMm - 2 * packingMarginMm());
+  let hi = Math.min(300, Math.floor(usableArea / Math.max(1, w * h)) + 2);
+  const others = state.designs.filter((d) => d.design && d.id !== sel.id).reduce((n, d) => n + (d.pinned ? 1 : Math.max(1, d.copies ?? 1)), 0);
+  const fits = (k: number): boolean => {
+    const { placements } = computeSheetItems(sheet, { id: sel.id, copies: k });
+    return placements.length === others + k;
+  };
+  let lo = 0; // the most known to fit
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (fits(mid)) lo = mid;
+    else hi = mid - 1;
+  }
+  sel.copies = Math.max(1, lo);
+  recompute();
+}
+
+// ---- cutting time estimate ----
+const TIME_FACTOR_KEY = "cameocut5.timeFactor";
+let lastSheetItems: SheetItem[] = [];
+
+function timeFactor(): number {
+  const v = parseFloat(localStorage.getItem(TIME_FACTOR_KEY) ?? "");
+  return v > 0.2 && v < 5 ? v : 1;
+}
+
+function pathLengthMm(c: Contour): number {
+  let n = 0;
+  for (let i = 0; i < c.length; i++) {
+    const a = c[i];
+    const b = c[(i + 1) % c.length];
+    n += Math.hypot(b[0] - a[0], b[1] - a[1]);
+  }
+  return n;
+}
+
+/** Seconds a sheet takes before the learned correction: setup, mark scan, then each pass at its speed. Speed is in cm/s. */
+function estimateBaseSeconds(items: SheetItem[]): { kiss: number; cards: number; fixed: number } {
+  const m = currentCutMaterial();
+  const kissLen = items.reduce((n, it) => n + placedCutContours(it.design, it.x, it.y, it.rotated).reduce((k, c) => k + pathLengthMm(c), 0), 0);
+  const perOutline = 0.6; // lifting, travelling and waiting for the cutter between packets
+  const kiss = kissLen / (Math.max(1, m.speed) * 10) + items.length * perOutline;
+  let cards = 0;
+  if (state.backingCards) {
+    const cardLen = items.reduce((n, it) => n + pathLengthMm(cardContour(cardSpecFor(it.design, it.x, it.y, !!it.rotated), DEFAULT_CARD_RADIUS_MM, state.cardNotch)), 0);
+    cards = state.cardPasses * (cardLen / (Math.max(1, m.speed) * 10) + items.length * perOutline) + 5;
+  }
+  const fixed = 15 + (state.regmarksEnabled ? 50 : 0); // setup and the (slow) mark scan don't scale with speed
+  return { kiss, cards, fixed };
+}
+
+function fmtMinutes(sec: number): string {
+  const min = Math.max(1, Math.round(sec / 60));
+  return min >= 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : `${min} min`;
+}
+
+function renderEstimate(items: SheetItem[], sheet: SheetSize) {
+  if (items.length === 0) {
+    cutEstimateEl.textContent = "";
+    return;
+  }
+  const base = estimateBaseSeconds(items);
+  const k = timeFactor();
+  const total = base.fixed + (base.kiss + base.cards) * k;
+  const used = rangeCheck.cards.reduce((n, c) => n + (state.backingCards ? c.card : c.sticker).w * (state.backingCards ? c.card : c.sticker).h, 0);
+  const pct = Math.round((100 * used) / (sheet.widthMm * sheet.heightMm));
+  const learned = localStorage.getItem(TIME_FACTOR_KEY) !== null;
+  cutEstimateEl.textContent =
+    `${items.length} sticker${items.length === 1 ? "" : "s"} on this sheet · ${pct}% of the page used · cutting about ${fmtMinutes(total)}` +
+    (state.backingCards ? ` (kiss cut ${fmtMinutes(base.kiss * k)}, cards ${fmtMinutes(base.cards * k)})` : "") +
+    (learned ? "" : " · rough guess until the first real cut teaches the app your cutter's speed");
+}
+
+/** After a real cut, corrects the estimate by how long it actually took. */
+function learnCutTime(items: SheetItem[], actualSec: number) {
+  const base = estimateBaseSeconds(items);
+  const work = base.kiss + base.cards;
+  if (work <= 0 || actualSec <= base.fixed) return;
+  const measured = Math.min(4.9, Math.max(0.25, (actualSec - base.fixed) / work));
+  const prev = localStorage.getItem(TIME_FACTOR_KEY) !== null ? timeFactor() : measured;
+  try {
+    localStorage.setItem(TIME_FACTOR_KEY, String((prev + measured) / 2));
+  } catch {
+    // storage unavailable: the estimate just stays a guess
+  }
 }
 
 function render() {
@@ -644,6 +833,7 @@ function render() {
   rotateToggle.checked = state.allowRotation;
   noCutZonesToggle.checked = state.showNoCutZones;
   renderCards();
+  renderCopies();
   regmarksToggle.checked = state.regmarksEnabled;
   renderMarksTip();
   regmarkStyleToggle.querySelectorAll("button").forEach((b) => {
@@ -665,6 +855,8 @@ function render() {
   const { placements, items } = computeSheetItems(sheet);
   state.lastPlacements = placements;
   checkRange(placements, sheet);
+  lastSheetItems = items;
+  renderEstimate(items, sheet);
   sheetCountBadge.textContent = String(placements.length);
 
   downloadSvgBtn.disabled = !hasImages;
@@ -1259,14 +1451,17 @@ function startMove(e: PointerEvent, design: StickerDesign) {
   const from = design.pinned;
   // Inside the area the cutter can reach: the same limit fitPinnedToSheet puts it back within.
   const margin = packingMarginMm();
-  const maxX = Math.max(margin, sheet.widthMm - margin - design.design.actualWmm);
-  const maxY = Math.max(margin, sheet.heightMm - margin - design.design.actualHmm);
+  const { ox, oy } = cardReach(design.design);
+  const minX = margin + ox;
+  const minY = margin + oy;
+  const maxX = Math.max(minX, sheet.widthMm - margin - design.design.actualWmm - ox);
+  const maxY = Math.max(minY, sheet.heightMm - margin - design.design.actualHmm - oy);
   let moved = false;
 
   function onMove(ev: PointerEvent) {
     const [mmX, mmY] = screenToMm(state.camera, ev.clientX - rect.left, ev.clientY - rect.top);
-    const x = clamp(from.x + mmX - startX, margin, maxX);
-    const y = clamp(from.y + mmY - startY, margin, maxY);
+    const x = clamp(from.x + mmX - startX, minX, maxX);
+    const y = clamp(from.y + mmY - startY, minY, maxY);
     movePinned(design, x, y);
     moved = true;
     // Live feedback: slide the drawn sticker along instead of rebuilding the sheet on every
@@ -1685,6 +1880,47 @@ cardsToggle.addEventListener("change", () => {
   state.backingCards = cardsToggle.checked;
   recompute(); // the layout needs more room around each sticker
 });
+cardModeToggle.addEventListener("click", (e) => {
+  const btn = (e.target as HTMLElement).closest("button");
+  if (!btn?.dataset.cardMode) return;
+  state.cardMode = btn.dataset.cardMode as CardMode;
+  recompute();
+});
+cardSquareToggle.addEventListener("change", () => {
+  state.cardSquare = cardSquareToggle.checked;
+  recompute();
+});
+cardNotchToggle.addEventListener("change", () => {
+  state.cardNotch = cardNotchToggle.checked;
+  render();
+});
+cardPresetSelect.addEventListener("change", () => {
+  const preset = CARD_PRESETS_IN[cardPresetSelect.value];
+  cardCustomChosen = !preset;
+  if (preset) {
+    state.cardWidthMm = preset[0] * 25.4;
+    state.cardHeightMm = preset[1] * 25.4;
+  }
+  recompute();
+});
+function setCustomCardSize() {
+  const w = parseFloat(cardWidthInput.value);
+  const h = parseFloat(cardHeightInput.value);
+  if (!(w >= 0.5) || !(h >= 0.5)) return; // wait for a usable number
+  cardCustomChosen = true;
+  state.cardWidthMm = Math.min(w, 12) * 25.4;
+  state.cardHeightMm = Math.min(h, 12) * 25.4;
+  recompute();
+}
+cardWidthInput.addEventListener("input", setCustomCardSize);
+cardHeightInput.addEventListener("input", setCustomCardSize);
+copiesInput.addEventListener("input", () => {
+  const n = Math.floor(parseFloat(copiesInput.value));
+  if (!(n >= 1)) return;
+  for (const d of selectedDesigns()) if (!d.pinned) d.copies = Math.min(n, 500);
+  recompute();
+});
+fillStickerBtn.addEventListener("click", () => fillSheetWithSelected());
 cardBorderSlider.addEventListener("input", () => {
   state.cardBorderMm = parseFloat(cardBorderSlider.value);
   recompute();
@@ -2092,7 +2328,11 @@ function buildCutJob(session: CutterSession, kind: CutKind): CutJob {
   if (items.length === 0) throw new CutJobError("Nothing fits on the sheet to cut.");
   const throughCut = state.backingCards
     ? {
-        paths: buildCardPaths(items, state.cardBorderMm, DEFAULT_CARD_RADIUS_MM),
+        paths: buildCardPaths(
+          items.map((it) => cardSpecFor(it.design, it.x, it.y, !!it.rotated)),
+          DEFAULT_CARD_RADIUS_MM,
+          state.cardNotch
+        ),
         material: { ...material, id: "backing-card", name: "Backing card", pressure: state.cardPressure, autoBladeDepth: state.cardDepth },
         passes: state.cardPasses,
       }
@@ -2125,6 +2365,7 @@ async function runCutterJob(kind: CutKind, registration: "auto" | "manual" = "au
   }
 
   const controller = new AbortController();
+  const startedAt = Date.now();
   c.job = controller;
   let phase: CutPhase = "waiting";
   let progress: number | null = null;
@@ -2155,6 +2396,7 @@ async function runCutterJob(kind: CutKind, registration: "auto" | "manual" = "au
       },
       controller.signal
     );
+    if (kind === "sheet" && !dryRun) learnCutTime(lastSheetItems, (Date.now() - startedAt) / 1000);
   } catch (e) {
     const cancelledOnCutter = e instanceof CutterCancelledError;
     // Abort only stops what hasn't been sent: the cutter finishes the outline it's on (sent one per packet).
@@ -2422,6 +2664,11 @@ type SheetSettings = Pick<
   | "cutDepth"
   | "backingCards"
   | "cardBorderMm"
+  | "cardMode"
+  | "cardSquare"
+  | "cardWidthMm"
+  | "cardHeightMm"
+  | "cardNotch"
   | "cardPressure"
   | "cardDepth"
   | "cardPasses"
@@ -2441,8 +2688,8 @@ interface SavedSheet {
 }
 
 function sheetSettings(): SheetSettings {
-  const { paperTypeId, fillMode, allowRotation, showNoCutZones, marginMm, preserveSharpCorners, gapMm, cutSpeed, cutPressure, cutDepth, backingCards, cardBorderMm, cardPressure, cardDepth, cardPasses, colorAdjust, printCutLines, regmarksEnabled, regmarkStyle } = state;
-  return { paperTypeId, fillMode, allowRotation, showNoCutZones, marginMm, preserveSharpCorners, gapMm, cutSpeed, cutPressure, cutDepth, backingCards, cardBorderMm, cardPressure, cardDepth, cardPasses, colorAdjust, printCutLines, regmarksEnabled, regmarkStyle };
+  const { paperTypeId, fillMode, allowRotation, showNoCutZones, marginMm, preserveSharpCorners, gapMm, cutSpeed, cutPressure, cutDepth, backingCards, cardBorderMm, cardMode, cardSquare, cardWidthMm, cardHeightMm, cardNotch, cardPressure, cardDepth, cardPasses, colorAdjust, printCutLines, regmarksEnabled, regmarkStyle } = state;
+  return { paperTypeId, fillMode, allowRotation, showNoCutZones, marginMm, preserveSharpCorners, gapMm, cutSpeed, cutPressure, cutDepth, backingCards, cardBorderMm, cardMode, cardSquare, cardWidthMm, cardHeightMm, cardNotch, cardPressure, cardDepth, cardPasses, colorAdjust, printCutLines, regmarksEnabled, regmarkStyle };
 }
 
 /** Everything the saved sheet holds except the artwork itself, which only changes with the sticker ids. */
@@ -2452,7 +2699,7 @@ function autosaveFingerprint(): string {
     sheet: currentSheet(),
     selected: state.selectedDesignId,
     studio3: state.studio3?.fileName ?? null,
-    designs: state.designs.map((d) => [d.id, d.widthMm, d.heightMm, d.aspectLocked, d.driveBy, d.marginMm, d.preserveSharpCorners, d.pinned, d.imported?.traced ?? null]),
+    designs: state.designs.map((d) => [d.id, d.widthMm, d.heightMm, d.aspectLocked, d.driveBy, d.marginMm, d.preserveSharpCorners, d.pinned, d.imported?.traced ?? null, d.copies ?? 1]),
   });
 }
 

@@ -154,6 +154,14 @@
                 <button data-mode="single" class="active">Single</button>
                 <button data-mode="fill">Fill sheet</button>
               </div>
+              <div id="copiesRow" class="field-label" style="margin-top: 10px;">
+                <label class="field-inline">
+                  Copies of this sticker:
+                  <input id="copiesInput" type="number" min="1" max="500" step="1" value="1" />
+                </label>
+                <button id="fillStickerBtn" class="btn-secondary small" style="margin-top: 6px;" title="Adds copies of the selected sticker until no more fit, backing cards included">Fill the sheet with this sticker</button>
+                <div id="copiesNote" class="hint-text">Used when Quantity is Single. Fill only counts copies that fit with their backing card.</div>
+              </div>
               <div class="field-label" style="margin-top: 10px;">
                 Gap between stickers: <span id="gapValue">4.0</span> mm
                 <input id="gapInput" type="range" min="0" max="20" step="0.5" value="4" />
@@ -190,9 +198,39 @@
               </label>
               <div class="hint-text">After the kiss cut around each design, the cutter makes a second cut through the backing: a rounded rectangle around every sticker, so you can sell them one by one. Always cut last.</div>
               <div id="cardsOptions" hidden>
-                <label class="field-label cutter-speed">
-                  Border around the sticker: <span id="cardBorderValue">3</span> mm
-                  <input id="cardBorderSlider" type="range" min="1" max="10" step="0.5" value="3" />
+                <div class="segmented" id="cardModeToggle">
+                  <button data-card-mode="fit" class="active">Fit to sticker</button>
+                  <button data-card-mode="fixed">Fixed size</button>
+                </div>
+                <div id="cardFitOptions">
+                  <label class="field-label cutter-speed">
+                    Border around the sticker: <span id="cardBorderValue">3</span> mm
+                    <input id="cardBorderSlider" type="range" min="1" max="10" step="0.5" value="3" />
+                  </label>
+                  <label class="checkbox-row">
+                    <input id="cardSquareToggle" type="checkbox" />
+                    Make every card square
+                  </label>
+                </div>
+                <div id="cardFixedOptions" hidden>
+                  <label class="field-label">
+                    Card size
+                    <select id="cardPresetSelect">
+                      <option value="2.5x3.5">2.5 × 3.5 in</option>
+                      <option value="3x4">3 × 4 in</option>
+                      <option value="4x6">4 × 6 in</option>
+                      <option value="custom">Custom…</option>
+                    </select>
+                  </label>
+                  <div class="field-label" id="cardCustomRow" hidden>
+                    <label class="field-inline">Width <input id="cardWidthInput" type="number" min="0.5" max="12" step="0.05" value="2.5" /> in</label>
+                    <label class="field-inline">Height <input id="cardHeightInput" type="number" min="0.5" max="12" step="0.05" value="3.5" /> in</label>
+                  </div>
+                  <div class="hint-text">Each sticker sits in the middle of its card, and the card turns to match the sticker's shape. A sticker too big for it gets a bigger card (the note below says how many).</div>
+                </div>
+                <label class="checkbox-row">
+                  <input id="cardNotchToggle" type="checkbox" checked />
+                  Peel notch (semicircle) in one edge
                 </label>
                 <label class="field-label cutter-speed">
                   Through-cut pressure: <span id="cardPressureValue">25</span>
@@ -214,6 +252,7 @@
               <div class="block-title">Cutter</div>
               <div id="cutterStatusRow" class="cutter-status" data-state="off"><span class="status-dot" aria-hidden="true"></span><span id="cutterStatus">Not connected</span></div>
               <div id="cutterMaterial" class="hint-text cutter-material"></div>
+              <div id="cutEstimate" class="hint-text"></div>
               <label class="field-label cutter-speed">
                 Speed: <span id="cutSpeedValue">1</span> <span id="cutSpeedDefault" class="cutter-speed-default"></span>
                 <input id="cutSpeedSlider" type="range" min="1" max="10" step="1" value="1" />
