@@ -15,6 +15,7 @@ import studio3TemplateUrl from "./lib/studio3Template.studio3?url";
 import { printSvg } from "./lib/print";
 import { flattenForPrint } from "./lib/printArtwork";
 import { PAPER_TYPES } from "./lib/paperTypes";
+import { createAutosaver, loadSnapshot, saveSnapshot } from "./lib/autosave";
 import { getInitialTheme, applyTheme, type Theme } from "./lib/theme";
 import { isSupportedBrowser, showUnsupportedBrowserAlert } from "./lib/browserCheck";
 import { showAlert } from "./lib/alertDialog";
@@ -137,6 +138,9 @@ const state: AppState = {
   studio3Status: null,
   cutter: { session: null, connecting: false, job: null, statusText: null, error: null, log: null, manualRetryKind: null, manualRetryDryRun: false, jog: null, jogStepMm: 1, busyOp: false },
 };
+
+// Saves the sheet in the browser shortly after each change (see "autosave" near the end).
+const autosaver = createAutosaver(autosaveFingerprint, saveSheet);
 
 applyTheme(state.theme);
 
@@ -526,6 +530,7 @@ function recompute() {
 
 // ---- rendering ----
 function render() {
+  autosaver.schedule(); // every change ends in a render; the saver skips it when nothing it keeps changed
   // paper/sheet/margin/gap/fillMode control mirrors
   syncSelectionControls();
   gapValue.textContent = state.gapMm.toFixed(1);
@@ -2237,6 +2242,111 @@ if (webSerialSupported()) {
   });
 }
 
+// ---- autosave ----
+// The sheet (stickers, their sizes and spots, and the sheet settings) is kept in the browser, so a
+// reload, a closed tab or a restart brings it back. The cutter connection and the view aren't kept.
+
+type SheetSettings = Pick<
+  AppState,
+  | "paperTypeId"
+  | "fillMode"
+  | "allowRotation"
+  | "showNoCutZones"
+  | "marginMm"
+  | "preserveSharpCorners"
+  | "gapMm"
+  | "cutSpeed"
+  | "cutPressure"
+  | "colorAdjust"
+  | "printCutLines"
+  | "regmarksEnabled"
+  | "regmarkStyle"
+>;
+
+interface SavedSheet {
+  v: 1;
+  settings: SheetSettings;
+  sheet: SheetSize; // the size itself, since a "Custom" size from an imported file isn't in the list on reload
+  designs: StickerDesign[];
+  selectedDesignId: string | null;
+  studio3: AppState["studio3"];
+}
+
+function sheetSettings(): SheetSettings {
+  const { paperTypeId, fillMode, allowRotation, showNoCutZones, marginMm, preserveSharpCorners, gapMm, cutSpeed, cutPressure, colorAdjust, printCutLines, regmarksEnabled, regmarkStyle } = state;
+  return { paperTypeId, fillMode, allowRotation, showNoCutZones, marginMm, preserveSharpCorners, gapMm, cutSpeed, cutPressure, colorAdjust, printCutLines, regmarksEnabled, regmarkStyle };
+}
+
+/** Everything the saved sheet holds except the artwork itself, which only changes with the sticker ids. */
+function autosaveFingerprint(): string {
+  return JSON.stringify({
+    settings: sheetSettings(),
+    sheet: currentSheet(),
+    selected: state.selectedDesignId,
+    studio3: state.studio3?.fileName ?? null,
+    designs: state.designs.map((d) => [d.id, d.widthMm, d.heightMm, d.aspectLocked, d.driveBy, d.marginMm, d.preserveSharpCorners, d.pinned, d.imported?.traced ?? null]),
+  });
+}
+
+async function saveSheet(): Promise<void> {
+  const snapshot: SavedSheet = {
+    v: 1,
+    settings: sheetSettings(),
+    sheet: { ...currentSheet() },
+    designs: state.designs.map((d) => ({ ...d, design: null })), // rebuilt from the rest on restore
+    selectedDesignId: state.selectedDesignId,
+    studio3: state.studio3,
+  };
+  try {
+    await saveSnapshot(snapshot);
+  } catch (e) {
+    // If the imported .studio3 can't be stored, keep the stickers anyway; Export then writes a new file.
+    if (!snapshot.studio3 || !(e instanceof DOMException && e.name === "DataCloneError")) throw e;
+    await saveSnapshot({ ...snapshot, studio3: null });
+  }
+}
+
+function isSavedSheet(x: unknown): x is SavedSheet {
+  const s = x as SavedSheet | null;
+  return !!s && s.v === 1 && Array.isArray(s.designs) && typeof s.settings === "object" && typeof s.sheet?.widthMm === "number";
+}
+
+/** Puts back the sheet saved last time, if there is one and nothing has been added since the page opened. */
+async function restoreSheet(): Promise<void> {
+  let saved: unknown;
+  try {
+    saved = await loadSnapshot();
+  } catch (e) {
+    console.warn("CameoCut5: couldn't read the saved sheet", e);
+    return;
+  }
+  if (!isSavedSheet(saved) || state.designs.length > 0) return; // don't replace anything added meanwhile
+  try {
+    const { settings, sheet, designs } = saved;
+    const paperTypeId = PAPER_TYPES.some((p) => p.id === settings.paperTypeId) ? settings.paperTypeId : state.paperTypeId;
+    Object.assign(state, settings, { paperTypeId });
+    state.sheetIndex = sheetIndexFor(sheet.widthMm, sheet.heightMm);
+    state.designs = designs;
+    state.studio3 = saved.studio3;
+    selectOnly(designs.some((d) => d.id === saved.selectedDesignId) ? saved.selectedDesignId : (designs.at(-1)?.id ?? null));
+    // Controls that render() doesn't set from the state.
+    paperTypeGrid.querySelectorAll<HTMLElement>(".paper-swatch").forEach((el) => el.classList.toggle("active", el.dataset.paperId === state.paperTypeId));
+    gapInput.value = String(state.gapMm);
+    printCutLinesToggle.checked = state.printCutLines;
+    state.needsRefit = true;
+    recompute();
+    renderStudio3();
+  } catch (e) {
+    // A saved sheet this version can't use: start empty rather than half-restored.
+    console.warn("CameoCut5: couldn't restore the saved sheet", e);
+    state.designs = [];
+    state.studio3 = null;
+    selectOnly(null);
+    recompute();
+  }
+}
+
 // ---- initial render ----
 render();
+void restoreSheet().finally(() => autosaver.enable(autosaveFingerprint()));
 if (!isSupportedBrowser()) showUnsupportedBrowserAlert();
