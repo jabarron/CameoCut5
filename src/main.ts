@@ -88,6 +88,7 @@ interface AppState {
   sheetMarginMm: number;
   cutSpeed: number | null; // cutter speed chosen with the slider; null = the paper type's default
   cutPressure: number | null; // blade pressure chosen with the slider; null = the paper type's default
+  cutDepth: number | null; // AutoBlade depth chosen with the slider; null = the paper type's default
   colorAdjust: ColorAdjust | null; // artwork brightness/contrast/saturation from the sliders; null = the paper type's default
   printCutLines: boolean; // include the red cut outlines when printing (the SVG download always has them)
   regmarksEnabled: boolean;
@@ -120,6 +121,7 @@ const state: AppState = {
   sheetMarginMm: 8,
   cutSpeed: null,
   cutPressure: null,
+  cutDepth: null,
   colorAdjust: null,
   printCutLines: false,
   regmarksEnabled: true,
@@ -241,6 +243,9 @@ const cutSpeedDefault = document.getElementById("cutSpeedDefault") as HTMLSpanEl
 const cutPressureSlider = document.getElementById("cutPressureSlider") as HTMLInputElement;
 const cutPressureValue = document.getElementById("cutPressureValue") as HTMLSpanElement;
 const cutPressureDefault = document.getElementById("cutPressureDefault") as HTMLSpanElement;
+const cutDepthSlider = document.getElementById("cutDepthSlider") as HTMLInputElement;
+const cutDepthValue = document.getElementById("cutDepthValue") as HTMLSpanElement;
+const cutDepthDefault = document.getElementById("cutDepthDefault") as HTMLSpanElement;
 const copyLogBtn = document.getElementById("copyLogBtn") as HTMLButtonElement;
 const calSheetBtn = document.getElementById("calSheetBtn") as HTMLButtonElement;
 const calCutBtn = document.getElementById("calCutBtn") as HTMLButtonElement;
@@ -292,6 +297,7 @@ function addPaperSwatch(pt: (typeof PAPER_TYPES)[number]) {
     state.paperTypeId = pt.id;
     state.cutSpeed = null; // back to the new paper type's own speed and pressure
     state.cutPressure = null;
+    state.cutDepth = null;
     state.colorAdjust = null; // and its own colour starting point (darker for holographic)
     paperTypeGrid.querySelectorAll(".paper-swatch").forEach((el) => el.classList.toggle("active", el === btn));
     recompute();
@@ -323,10 +329,10 @@ function fmtIn(mm: number): string {
   return mmToIn(mm).toFixed(2);
 }
 
-/** Cut settings for the selected paper type, with the speed and pressure sliders' choices if they've been moved. */
+/** Cut settings for the selected paper type, with the speed, pressure and depth sliders' choices if they've been moved. */
 function currentCutMaterial() {
   const m = currentPaperType().cutMaterial;
-  return { ...m, speed: state.cutSpeed ?? m.speed, pressure: state.cutPressure ?? m.pressure };
+  return { ...m, speed: state.cutSpeed ?? m.speed, pressure: state.cutPressure ?? m.pressure, autoBladeDepth: state.cutDepth ?? m.autoBladeDepth };
 }
 
 /** Colour adjustment for the artwork: the sliders' values if moved, else the paper type's default. */
@@ -1783,9 +1789,13 @@ function renderCutter() {
   else cutterStatusEl.textContent = "Not connected";
 
   const m = currentCutMaterial();
-  const { speed: defaultSpeed, pressure: defaultPressure } = currentPaperType().cutMaterial;
-  cutterMaterialEl.textContent = `Cut settings: ${m.name}, blade ${m.autoBladeDepth} (set by Paper Type)`;
-  if (c.session) cutSpeedSlider.max = String(c.session.model.speedRange[1]); // keeps the last cutter's range while disconnected
+  const { speed: defaultSpeed, pressure: defaultPressure, autoBladeDepth: defaultDepth } = currentPaperType().cutMaterial;
+  cutterMaterialEl.textContent = `Cut settings: ${m.name}`;
+  if (c.session) {
+    // Keeps the last cutter's ranges while disconnected (a Cameo 5 Alpha takes pressure up to 40).
+    cutSpeedSlider.max = String(c.session.model.speedRange[1]);
+    cutPressureSlider.max = String(c.session.model.pressureRange[1]);
+  }
   cutSpeedSlider.value = String(m.speed);
   cutSpeedValue.textContent = String(m.speed);
   cutSpeedDefault.textContent = m.speed === defaultSpeed ? "(Paper Type default)" : `(Paper Type default ${defaultSpeed})`;
@@ -1794,6 +1804,10 @@ function renderCutter() {
   cutPressureValue.textContent = String(m.pressure);
   cutPressureDefault.textContent = m.pressure === defaultPressure ? "(Paper Type default)" : `(Paper Type default ${defaultPressure})`;
   cutPressureSlider.disabled = running;
+  cutDepthSlider.value = String(m.autoBladeDepth);
+  cutDepthValue.textContent = String(m.autoBladeDepth);
+  cutDepthDefault.textContent = m.autoBladeDepth === defaultDepth ? "(Paper Type default)" : `(Paper Type default ${defaultDepth})`;
+  cutDepthSlider.disabled = running;
 
   // Opens the connection dialog, or disconnects whichever link is in use.
   cutterConnectBtn.textContent = c.session ? "Disconnect" : "Connect…";
@@ -2096,6 +2110,14 @@ cutPressureSlider.addEventListener("input", () => {
   renderCutter();
 });
 
+// AutoBlade depth: how far the blade sticks out. Thicker media (vinyl) needs more than paper; more
+// pressure can't make up for a blade that barely reaches through the top layer.
+cutDepthSlider.addEventListener("input", () => {
+  const depth = parseInt(cutDepthSlider.value, 10);
+  state.cutDepth = depth === currentPaperType().cutMaterial.autoBladeDepth ? null : depth;
+  renderCutter();
+});
+
 
 rawSendBtn.addEventListener("click", async () => {
   const c = state.cutter;
@@ -2257,6 +2279,7 @@ type SheetSettings = Pick<
   | "gapMm"
   | "cutSpeed"
   | "cutPressure"
+  | "cutDepth"
   | "colorAdjust"
   | "printCutLines"
   | "regmarksEnabled"
@@ -2273,8 +2296,8 @@ interface SavedSheet {
 }
 
 function sheetSettings(): SheetSettings {
-  const { paperTypeId, fillMode, allowRotation, showNoCutZones, marginMm, preserveSharpCorners, gapMm, cutSpeed, cutPressure, colorAdjust, printCutLines, regmarksEnabled, regmarkStyle } = state;
-  return { paperTypeId, fillMode, allowRotation, showNoCutZones, marginMm, preserveSharpCorners, gapMm, cutSpeed, cutPressure, colorAdjust, printCutLines, regmarksEnabled, regmarkStyle };
+  const { paperTypeId, fillMode, allowRotation, showNoCutZones, marginMm, preserveSharpCorners, gapMm, cutSpeed, cutPressure, cutDepth, colorAdjust, printCutLines, regmarksEnabled, regmarkStyle } = state;
+  return { paperTypeId, fillMode, allowRotation, showNoCutZones, marginMm, preserveSharpCorners, gapMm, cutSpeed, cutPressure, cutDepth, colorAdjust, printCutLines, regmarksEnabled, regmarkStyle };
 }
 
 /** Everything the saved sheet holds except the artwork itself, which only changes with the sticker ids. */
