@@ -55,6 +55,9 @@
 .nocut-edge {
   stroke: var(--nocut-line);
 }
+.card-outline {
+  stroke: var(--accent);
+}
 
 * {
   box-sizing: border-box;

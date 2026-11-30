@@ -55,6 +55,8 @@ export interface CutterProtocol {
   home(): Promise<void>;
   waitForReady(opts: WaitOptions): Promise<void>;
   setup(material: CutMaterial): Promise<void>;
+  /** Changes pressure, speed and blade depth in the middle of a job (second pass), leaving the mat and registration as they are. */
+  retune(material: CutMaterial): Promise<void>;
   /**
    * Has the cutter optically find the printed marks, starting extraOffsetMm further down the sheet
    * than usual; afterwards device (0,0) is the top-left mark. One attempt; throws RegmarkNotFoundError.

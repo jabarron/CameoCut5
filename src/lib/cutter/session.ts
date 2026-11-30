@@ -17,6 +17,7 @@ export type CutPhase =
   | "manualRegmarks"
   | "regmarks"
   | "cutting"
+  | "cuttingCards"
   | "paused"
   | "finishing"
   | "done";
@@ -28,6 +29,11 @@ export interface CutJob {
   /** How to register against the marks: the cutter's automatic scan (default), or the user jogging the tool onto the first mark. */
   registration?: "auto" | "manual";
   material: CutMaterial;
+  /**
+   * A second pass cut after everything in `paths`: the backing-card rectangles, through the backing,
+   * with their own blade settings. Repeated `passes` times.
+   */
+  throughCut?: { paths: Contour[]; material: CutMaterial; passes: number };
   /** Short description for the log, e.g. "sheet" or "calibration". */
   label?: string;
   /** Run everything (reset, setup, mark scan) but trace the paths with the blade raised. */
@@ -214,14 +220,36 @@ export class CutterSession {
       // would make a full-sheet dry run take the better part of an hour.
       const paths = job.dryRun ? job.paths.map((p) => simplify(p, DRY_RUN_TOLERANCE_MM)) : job.paths;
       if (job.dryRun) this.log.note(`dry run: ${paths.reduce((n, p) => n + p.length, 0)} moves (outlines simplified to ${DRY_RUN_TOLERANCE_MM} mm)`);
+      const through = job.throughCut && job.throughCut.paths.length > 0 ? job.throughCut : null;
+      const throughPasses = through ? (job.dryRun ? 1 : Math.max(1, through.passes)) : 0;
+      // Progress runs across all passes, weighted by how many outlines each has.
+      const kissWeight = paths.length;
+      const totalWeight = kissWeight + (through ? through.paths.length * throughPasses : 0);
       await this.protocol.cut(paths, job.frame, {
-        onProgress: events.onProgress,
+        onProgress: events.onProgress && ((f) => events.onProgress?.((f * kissWeight) / totalWeight)),
         signal,
         bladeUp: job.dryRun,
         // Marks where each packet starts, to check whether a mid-job shift lines up with one.
         onPacket: (i, of, first) => this.log.note(`packet ${i}/${of} starts at ${first}`),
         onStatus,
       });
+      if (through) {
+        const m = through.material;
+        const cardPaths = job.dryRun ? through.paths.map((p) => simplify(p, DRY_RUN_TOLERANCE_MM)) : through.paths;
+        events.onPhase?.("cuttingCards");
+        this.log.note(`through cut: ${cardPaths.length} cards x ${throughPasses} pass(es), material p${m.pressure} s${m.speed} d${m.autoBladeDepth}`);
+        if (!job.dryRun) await this.protocol.retune(m);
+        for (let pass = 0; pass < throughPasses; pass++) {
+          const before = kissWeight + pass * cardPaths.length;
+          await this.protocol.cut(cardPaths, job.frame, {
+            onProgress: events.onProgress && ((f) => events.onProgress?.((before + f * cardPaths.length) / totalWeight)),
+            signal,
+            bladeUp: job.dryRun,
+            onPacket: (i, of, first) => this.log.note(`card pass ${pass + 1}/${throughPasses} packet ${i}/${of} starts at ${first}`),
+            onStatus,
+          });
+        }
+      }
       events.onPhase?.("finishing");
       await this.protocol.finish();
       events.onPhase?.("done");
@@ -298,6 +326,7 @@ export class CutterSession {
         `frame offset (${f.offsetXmm}, ${f.offsetYmm}) mm`,
         r ? `marks ${r.style} ${job.registration ?? "auto"} origin (${r.originXmm}, ${r.originYmm}) size ${r.widthMm.toFixed(2)}x${r.heightMm.toFixed(2)} mm` : "no marks",
         `material ${job.material.id} p${job.material.pressure} s${job.material.speed} d${job.material.autoBladeDepth}`,
+        job.throughCut ? `through cut ${job.throughCut.paths.length} cards x${job.throughCut.passes}` : "no through cut",
       ].join("; ")
     );
   }

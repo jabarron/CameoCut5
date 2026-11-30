@@ -7,6 +7,7 @@ import { SHEET_SIZES, nudgeIntoArea, packMixedSheet, stickerKeepout, type Keepou
 import { buildSingleStickerSVG, buildSheetSVG, type RenderOptions, type SheetItem } from "./lib/svgBuilder";
 import { bakeColorAdjust, COLOR_ADJUST_KEYS, isNoColorAdjust, NO_COLOR_ADJUST, type ColorAdjust } from "./lib/colorAdjust";
 import { getRegmarkKeepoutRects, REGMARK_ORIGIN_MM } from "./lib/regmarks";
+import { cardsOverlaySVG, DEFAULT_CARD_BORDER_MM, DEFAULT_CARD_RADIUS_MM, minGapForCards } from "./lib/backingCards";
 import { findRangeProblems, noCutZonesSVG, rangeProblemsSVG, rangeProblemsText, withNoCutZones, type RangeProblem } from "./lib/noCutZones";
 import { downloadBlob, downloadSvgString } from "./lib/download";
 import { parseStudio3, writeStudio3, type Studio3Document, type Studio3Placement } from "./lib/studio3";
@@ -22,7 +23,7 @@ import { showAlert } from "./lib/alertDialog";
 import { isSvgFile } from "./lib/svgArtwork";
 import { fitCamera, zoomAt, panBy, mmToScreen, screenToMm, type Camera } from "./lib/camera";
 import { buildCalibrationSVG, calibrationPaths } from "./lib/cutter/calibration";
-import { buildCutPaths, CutJobError, layoutJob, testSquarePaths } from "./lib/cutter/job";
+import { buildCardPaths, buildCutPaths, CutJobError, layoutJob, testSquarePaths } from "./lib/cutter/job";
 import { provisionalBluetoothModel, type CutterModel } from "./lib/cutter/models";
 import { CutterCancelledError, RegmarkNotFoundError } from "./lib/cutter/protocol";
 import { CutterSession, type CutJob, type CutPhase, type ManualJog } from "./lib/cutter/session";
@@ -89,6 +90,11 @@ interface AppState {
   cutSpeed: number | null; // cutter speed chosen with the slider; null = the paper type's default
   cutPressure: number | null; // blade pressure chosen with the slider; null = the paper type's default
   cutDepth: number | null; // AutoBlade depth chosen with the slider; null = the paper type's default
+  backingCards: boolean; // second, through-the-backing cut: a rounded rectangle around every sticker
+  cardBorderMm: number;
+  cardPressure: number;
+  cardDepth: number;
+  cardPasses: number;
   colorAdjust: ColorAdjust | null; // artwork brightness/contrast/saturation from the sliders; null = the paper type's default
   printCutLines: boolean; // include the red cut outlines when printing (the SVG download always has them)
   regmarksEnabled: boolean;
@@ -122,6 +128,11 @@ const state: AppState = {
   cutSpeed: null,
   cutPressure: null,
   cutDepth: null,
+  backingCards: false,
+  cardBorderMm: DEFAULT_CARD_BORDER_MM,
+  cardPressure: 25,
+  cardDepth: 7,
+  cardPasses: 2,
   colorAdjust: null,
   printCutLines: false,
   regmarksEnabled: true,
@@ -189,6 +200,19 @@ const gapValue = document.getElementById("gapValue") as HTMLSpanElement;
 const fillModeToggle = document.getElementById("fillModeToggle") as HTMLDivElement;
 const rotateToggle = document.getElementById("rotateToggle") as HTMLInputElement;
 const noCutZonesToggle = document.getElementById("noCutZonesToggle") as HTMLInputElement;
+const cardsToggle = document.getElementById("cardsToggle") as HTMLInputElement;
+const cardsOptions = document.getElementById("cardsOptions") as HTMLDivElement;
+const cardsNote = document.getElementById("cardsNote") as HTMLDivElement;
+const cardBorderSlider = document.getElementById("cardBorderSlider") as HTMLInputElement;
+const cardBorderValue = document.getElementById("cardBorderValue") as HTMLSpanElement;
+const cardPressureSlider = document.getElementById("cardPressureSlider") as HTMLInputElement;
+const cardPressureValue = document.getElementById("cardPressureValue") as HTMLSpanElement;
+const cardDepthSlider = document.getElementById("cardDepthSlider") as HTMLInputElement;
+const cardDepthValue = document.getElementById("cardDepthValue") as HTMLSpanElement;
+const cardPassesSlider = document.getElementById("cardPassesSlider") as HTMLInputElement;
+const cardPassesValue = document.getElementById("cardPassesValue") as HTMLSpanElement;
+const savePresetBtn = document.getElementById("savePresetBtn") as HTMLButtonElement;
+const forgetPresetBtn = document.getElementById("forgetPresetBtn") as HTMLButtonElement;
 const regmarksToggle = document.getElementById("regmarksToggle") as HTMLInputElement;
 const regmarkStyleToggle = document.getElementById("regmarkStyleToggle") as HTMLDivElement;
 
@@ -295,9 +319,7 @@ function addPaperSwatch(pt: (typeof PAPER_TYPES)[number]) {
   btn.innerHTML = `<span class="paper-swatch-color" style="background:${pt.swatch}"></span><span class="paper-swatch-label">${pt.name}</span>`;
   btn.addEventListener("click", () => {
     state.paperTypeId = pt.id;
-    state.cutSpeed = null; // back to the new paper type's own speed and pressure
-    state.cutPressure = null;
-    state.cutDepth = null;
+    applyPaperPreset(); // the settings remembered for this paper type, else its own speed, pressure and depth
     state.colorAdjust = null; // and its own colour starting point (darker for holographic)
     paperTypeGrid.querySelectorAll(".paper-swatch").forEach((el) => el.classList.toggle("active", el === btn));
     recompute();
@@ -327,6 +349,38 @@ function inToMm(inch: number): number {
 }
 function fmtIn(mm: number): string {
   return mmToIn(mm).toFixed(2);
+}
+
+// Speed, pressure and depth the user asked to remember for a paper type ("Remember for this paper"),
+// kept in this browser. Choosing the paper type brings them back.
+const PRESETS_KEY = "cameocut5.paperPresets";
+interface PaperPreset {
+  speed: number;
+  pressure: number;
+  depth: number;
+}
+
+function loadPresets(): Record<string, PaperPreset> {
+  try {
+    return JSON.parse(localStorage.getItem(PRESETS_KEY) ?? "{}") as Record<string, PaperPreset>;
+  } catch {
+    return {};
+  }
+}
+
+function storePresets(p: Record<string, PaperPreset>) {
+  try {
+    localStorage.setItem(PRESETS_KEY, JSON.stringify(p));
+  } catch {
+    // storage unavailable: the preset just won't stick
+  }
+}
+
+function applyPaperPreset() {
+  const pr = loadPresets()[state.paperTypeId];
+  state.cutSpeed = pr?.speed ?? null;
+  state.cutPressure = pr?.pressure ?? null;
+  state.cutDepth = pr?.depth ?? null;
 }
 
 /** Cut settings for the selected paper type, with the speed, pressure and depth sliders' choices if they've been moved. */
@@ -413,12 +467,30 @@ function toScreenSVG(svgMarkup: string): string {
   return svgMarkup.replace(/width="([\d.]+)mm"/, 'width="$1"').replace(/height="([\d.]+)mm"/, 'height="$1"');
 }
 
+/** Extra room around every sticker for its backing card; 0 when cards are off. */
+function cardBorder(): number {
+  return state.backingCards ? state.cardBorderMm : 0;
+}
+
+/** The gap packing uses: wide enough that neighbouring cards don't overlap or share a cut line. */
+function packGapMm(): number {
+  return state.backingCards ? Math.max(state.gapMm, minGapForCards(state.cardBorderMm)) : state.gapMm;
+}
+
+/** The squares around the registration marks that stickers keep out of (a card must clear them too). */
+function markZones(sheet: SheetSize): KeepoutRect[] {
+  if (!state.regmarksEnabled) return [];
+  const b = cardBorder();
+  return getRegmarkKeepoutRects(sheet.widthMm, sheet.heightMm, state.regmarkStyle === "four_corner").map((r) => ({ x: r.x - b, y: r.y - b, w: r.w + 2 * b, h: r.h + 2 * b }));
+}
+
 /** The sheet as shown on screen: the printable SVG plus, when turned on, the no-cut zone overlay. */
 function screenSheetSVG(sheetSvg: string, sheet: SheetSize): string {
-  const marks = state.regmarksEnabled ? getRegmarkKeepoutRects(sheet.widthMm, sheet.heightMm, state.regmarkStyle === "four_corner") : [];
+  const marks = markZones(sheet);
   const zones = state.showNoCutZones ? noCutZonesSVG(sheet.widthMm, sheet.heightMm, packingMarginMm(), marks) : "";
   // Out-of-range stickers are always outlined, even with the zone shading turned off.
-  return withNoCutZones(sheetSvg, zones + rangeProblemsSVG(rangeCheck.rects, rangeCheck.problems));
+  const cards = state.backingCards ? cardsOverlaySVG(rangeCheck.rects, state.cardBorderMm, DEFAULT_CARD_RADIUS_MM) : "";
+  return withNoCutZones(sheetSvg, zones + cards + rangeProblemsSVG(rangeCheck.rects, rangeCheck.problems));
 }
 
 /** Last range check of the sheet (see checkRange); read by the screen SVG and the cutter button. */
@@ -435,7 +507,7 @@ function placementRects(placements: MixedPlacement[]): KeepoutRect[] {
 
 function checkRange(placements: MixedPlacement[], sheet: SheetSize) {
   const rects = placementRects(placements);
-  const marks = state.regmarksEnabled ? getRegmarkKeepoutRects(sheet.widthMm, sheet.heightMm, state.regmarkStyle === "four_corner") : [];
+  const marks = markZones(sheet);
   const problems = findRangeProblems(rects, sheet.widthMm, sheet.heightMm, packingMarginMm(), marks);
   rangeCheck = { rects, problems, count: problems.filter(Boolean).length };
 }
@@ -451,7 +523,8 @@ function maxStickerDimMm(): number {
  * little further in than that; the corner keepouts separately keep art clear of the marks.
  */
 function packingMarginMm(): number {
-  return state.regmarksEnabled ? Math.max(state.sheetMarginMm, REGMARK_ORIGIN_MM + 2) : state.sheetMarginMm;
+  const base = state.regmarksEnabled ? Math.max(state.sheetMarginMm, REGMARK_ORIGIN_MM + 2) : state.sheetMarginMm;
+  return base + cardBorder(); // a backing card goes out past the sticker, and must stay inside too
 }
 
 /** Resolves placements to renderable SheetItems, in the same order. */
@@ -478,7 +551,7 @@ function pinnedRect(d: StickerDesign): KeepoutRect {
  * where it can be cut. Returns how many moved.
  */
 function fitPinnedToSheet(sheet: SheetSize): number {
-  const marks = state.regmarksEnabled ? getRegmarkKeepoutRects(sheet.widthMm, sheet.heightMm, state.regmarkStyle === "four_corner") : [];
+  const marks = markZones(sheet);
   let moved = 0;
   for (const d of state.designs) {
     if (!d.pinned) continue;
@@ -505,11 +578,11 @@ function computeSheetItems(sheet: SheetSize): { placements: MixedPlacement[]; it
   // Registration marks only occupy small squares at their corners, not a full-width/height band —
   // route packing around just those squares rather than shrinking the whole usable area from
   // every edge (see getRegmarkKeepoutRects).
-  const keepouts = state.regmarksEnabled ? getRegmarkKeepoutRects(sheet.widthMm, sheet.heightMm, state.regmarkStyle === "four_corner") : [];
-  for (const d of pinned) keepouts.push(stickerKeepout(pinnedRect(d), state.gapMm));
+  const keepouts = markZones(sheet);
+  for (const d of pinned) keepouts.push(stickerKeepout(pinnedRect(d), packGapMm()));
   const placements: MixedPlacement[] = [
     ...pinned.map((d) => ({ id: d.id, x: d.pinned!.x, y: d.pinned!.y, rotated: false })),
-    ...packMixedSheet(sheet, mixedItems, state.gapMm, packingMarginMm(), state.fillMode, keepouts, state.allowRotation),
+    ...packMixedSheet(sheet, mixedItems, packGapMm(), packingMarginMm(), state.fillMode, keepouts, state.allowRotation),
   ];
   return { placements, items: sheetItemsFor(placements) };
 }
@@ -535,6 +608,23 @@ function recompute() {
 }
 
 // ---- rendering ----
+function renderCards() {
+  cardsToggle.checked = state.backingCards;
+  cardsOptions.hidden = !state.backingCards;
+  cardBorderSlider.value = String(state.cardBorderMm);
+  cardBorderValue.textContent = String(state.cardBorderMm);
+  cardPressureSlider.value = String(state.cardPressure);
+  cardPressureValue.textContent = String(state.cardPressure);
+  cardDepthSlider.value = String(state.cardDepth);
+  cardDepthValue.textContent = String(state.cardDepth);
+  cardPassesSlider.value = String(state.cardPasses);
+  cardPassesValue.textContent = String(state.cardPasses);
+  const gap = packGapMm();
+  cardsNote.textContent =
+    `Cards are cut last. Stickers are spaced at least ${gap.toFixed(1)} mm apart${gap > state.gapMm ? " (more than your Gap setting, so the cards fit)" : ""}, and a ${state.cardBorderMm} mm band is kept clear along the page edge and marks. ` +
+    `Try these values on a scrap sheet first: raise pressure or passes until the card drops out, but lower them if the cutter starts to lift or drag the mat.`;
+}
+
 function render() {
   autosaver.schedule(); // every change ends in a render; the saver skips it when nothing it keeps changed
   // paper/sheet/margin/gap/fillMode control mirrors
@@ -553,6 +643,7 @@ function render() {
   });
   rotateToggle.checked = state.allowRotation;
   noCutZonesToggle.checked = state.showNoCutZones;
+  renderCards();
   regmarksToggle.checked = state.regmarksEnabled;
   renderMarksTip();
   regmarkStyleToggle.querySelectorAll("button").forEach((b) => {
@@ -1590,6 +1681,27 @@ fillModeToggle.addEventListener("click", (e) => {
   recompute();
 });
 
+cardsToggle.addEventListener("change", () => {
+  state.backingCards = cardsToggle.checked;
+  recompute(); // the layout needs more room around each sticker
+});
+cardBorderSlider.addEventListener("input", () => {
+  state.cardBorderMm = parseFloat(cardBorderSlider.value);
+  recompute();
+});
+cardPressureSlider.addEventListener("input", () => {
+  state.cardPressure = parseInt(cardPressureSlider.value, 10);
+  renderCards();
+});
+cardDepthSlider.addEventListener("input", () => {
+  state.cardDepth = parseInt(cardDepthSlider.value, 10);
+  renderCards();
+});
+cardPassesSlider.addEventListener("input", () => {
+  state.cardPasses = parseInt(cardPassesSlider.value, 10);
+  renderCards();
+});
+
 noCutZonesToggle.addEventListener("change", () => {
   state.showNoCutZones = noCutZonesToggle.checked;
   render();
@@ -1730,6 +1842,7 @@ const CUT_PHASE_TEXT: Record<CutPhase, string> = {
   manualRegmarks: "Manual registration — position the blade",
   regmarks: "Finding registration marks…",
   cutting: "Cutting…",
+  cuttingCards: "Cutting the backing cards…",
   paused: "Paused on the cutter — press Resume or Cancel on its screen",
   finishing: "Finishing…",
   done: "Done — unload the mat",
@@ -1790,11 +1903,16 @@ function renderCutter() {
 
   const m = currentCutMaterial();
   const { speed: defaultSpeed, pressure: defaultPressure, autoBladeDepth: defaultDepth } = currentPaperType().cutMaterial;
-  cutterMaterialEl.textContent = `Cut settings: ${m.name}`;
+  const preset = loadPresets()[state.paperTypeId];
+  cutterMaterialEl.textContent = `Cut settings: ${m.name}${preset ? " (your saved settings)" : ""}`;
+  forgetPresetBtn.hidden = !preset;
+  savePresetBtn.disabled = running;
   if (c.session) {
     // Keeps the last cutter's ranges while disconnected (a Cameo 5 Alpha takes pressure up to 40).
     cutSpeedSlider.max = String(c.session.model.speedRange[1]);
     cutPressureSlider.max = String(c.session.model.pressureRange[1]);
+    cardPressureSlider.max = String(c.session.model.pressureRange[1]);
+    if (state.cardPressure > c.session.model.pressureRange[1]) state.cardPressure = c.session.model.pressureRange[1];
   }
   cutSpeedSlider.value = String(m.speed);
   cutSpeedValue.textContent = String(m.speed);
@@ -1972,7 +2090,14 @@ function buildCutJob(session: CutterSession, kind: CutKind): CutJob {
   const layout = layoutJob(sheet, session.model, currentRegmarkStyle());
   const { items } = computeSheetItems(sheet);
   if (items.length === 0) throw new CutJobError("Nothing fits on the sheet to cut.");
-  return { label: "sheet", paths: buildCutPaths(items), ...layout, material };
+  const throughCut = state.backingCards
+    ? {
+        paths: buildCardPaths(items, state.cardBorderMm, DEFAULT_CARD_RADIUS_MM),
+        material: { ...material, id: "backing-card", name: "Backing card", pressure: state.cardPressure, autoBladeDepth: state.cardDepth },
+        passes: state.cardPasses,
+      }
+    : undefined;
+  return { label: "sheet", paths: buildCutPaths(items), ...layout, material, throughCut };
 }
 
 /** Shows the jog pad and waits until the user registers (resolve) or cancels (reject). */
@@ -2013,7 +2138,7 @@ async function runCutterJob(kind: CutKind, registration: "auto" | "manual" = "au
         onPhase: (p) => {
           phase = p;
           // Coming back from a pause on the cutter: keep showing how far the job had got.
-          c.statusText = p === "cutting" && progress !== null ? cuttingText(progress) : CUT_PHASE_TEXT[p];
+          c.statusText = (p === "cutting" || p === "cuttingCards") && progress !== null ? cuttingText(progress) : CUT_PHASE_TEXT[p];
           renderCutter();
         },
         onProgress: (f) => {
@@ -2096,6 +2221,21 @@ for (const k of COLOR_ADJUST_KEYS) {
 colorAdjustResetBtn.addEventListener("click", () => {
   state.colorAdjust = null;
   render();
+});
+
+savePresetBtn.addEventListener("click", () => {
+  const m = currentCutMaterial();
+  const all = loadPresets();
+  all[state.paperTypeId] = { speed: m.speed, pressure: m.pressure, depth: m.autoBladeDepth };
+  storePresets(all);
+  renderCutter();
+});
+forgetPresetBtn.addEventListener("click", () => {
+  const all = loadPresets();
+  delete all[state.paperTypeId];
+  storePresets(all);
+  applyPaperPreset();
+  renderCutter();
 });
 
 cutSpeedSlider.addEventListener("input", () => {
@@ -2280,6 +2420,11 @@ type SheetSettings = Pick<
   | "cutSpeed"
   | "cutPressure"
   | "cutDepth"
+  | "backingCards"
+  | "cardBorderMm"
+  | "cardPressure"
+  | "cardDepth"
+  | "cardPasses"
   | "colorAdjust"
   | "printCutLines"
   | "regmarksEnabled"
@@ -2296,8 +2441,8 @@ interface SavedSheet {
 }
 
 function sheetSettings(): SheetSettings {
-  const { paperTypeId, fillMode, allowRotation, showNoCutZones, marginMm, preserveSharpCorners, gapMm, cutSpeed, cutPressure, cutDepth, colorAdjust, printCutLines, regmarksEnabled, regmarkStyle } = state;
-  return { paperTypeId, fillMode, allowRotation, showNoCutZones, marginMm, preserveSharpCorners, gapMm, cutSpeed, cutPressure, cutDepth, colorAdjust, printCutLines, regmarksEnabled, regmarkStyle };
+  const { paperTypeId, fillMode, allowRotation, showNoCutZones, marginMm, preserveSharpCorners, gapMm, cutSpeed, cutPressure, cutDepth, backingCards, cardBorderMm, cardPressure, cardDepth, cardPasses, colorAdjust, printCutLines, regmarksEnabled, regmarkStyle } = state;
+  return { paperTypeId, fillMode, allowRotation, showNoCutZones, marginMm, preserveSharpCorners, gapMm, cutSpeed, cutPressure, cutDepth, backingCards, cardBorderMm, cardPressure, cardDepth, cardPasses, colorAdjust, printCutLines, regmarksEnabled, regmarkStyle };
 }
 
 /** Everything the saved sheet holds except the artwork itself, which only changes with the sticker ids. */
@@ -2370,6 +2515,7 @@ async function restoreSheet(): Promise<void> {
 }
 
 // ---- initial render ----
+applyPaperPreset();
 render();
 void restoreSheet().finally(() => autosaver.enable(autosaveFingerprint()));
 if (!isSupportedBrowser()) showUnsupportedBrowserAlert();

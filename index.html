@@ -182,6 +182,34 @@
               <div class="hint-text">Shades the page edge and the space around each mark. On screen only; it's never printed or cut.</div>
             </div>
 
+            <div class="panel-block" id="cardsBlock">
+              <div class="block-title">Backing cards</div>
+              <label class="checkbox-row">
+                <input id="cardsToggle" type="checkbox" />
+                Cut each sticker out on its own backing card
+              </label>
+              <div class="hint-text">After the kiss cut around each design, the cutter makes a second cut through the backing: a rounded rectangle around every sticker, so you can sell them one by one. Always cut last.</div>
+              <div id="cardsOptions" hidden>
+                <label class="field-label cutter-speed">
+                  Border around the sticker: <span id="cardBorderValue">3</span> mm
+                  <input id="cardBorderSlider" type="range" min="1" max="10" step="0.5" value="3" />
+                </label>
+                <label class="field-label cutter-speed">
+                  Through-cut pressure: <span id="cardPressureValue">25</span>
+                  <input id="cardPressureSlider" type="range" min="1" max="33" step="1" value="25" />
+                </label>
+                <label class="field-label cutter-speed">
+                  Through-cut blade depth: <span id="cardDepthValue">7</span>
+                  <input id="cardDepthSlider" type="range" min="1" max="10" step="1" value="7" />
+                </label>
+                <label class="field-label cutter-speed">
+                  Through-cut passes: <span id="cardPassesValue">2</span>
+                  <input id="cardPassesSlider" type="range" min="1" max="4" step="1" value="2" />
+                </label>
+                <div id="cardsNote" class="hint-text"></div>
+              </div>
+            </div>
+
             <div class="panel-block" id="cutterBlock">
               <div class="block-title">Cutter</div>
               <div id="cutterStatusRow" class="cutter-status" data-state="off"><span class="status-dot" aria-hidden="true"></span><span id="cutterStatus">Not connected</span></div>
@@ -198,6 +226,10 @@
                 Blade depth: <span id="cutDepthValue">1</span> <span id="cutDepthDefault" class="cutter-speed-default"></span>
                 <input id="cutDepthSlider" type="range" min="1" max="10" step="1" value="1" />
               </label>
+              <div class="cutter-buttons">
+                <button id="savePresetBtn" class="btn-secondary small" title="Remember this speed, pressure and depth whenever you pick this paper type">Remember for this paper</button>
+                <button id="forgetPresetBtn" class="btn-secondary small" hidden>Forget</button>
+              </div>
               <div class="cutter-buttons">
                 <button id="cutterConnectBtn" class="btn-secondary small">Connect…</button>
                 <button id="cutterHomeBtn" class="btn-secondary small" disabled hidden>Home</button>

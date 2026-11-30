@@ -472,3 +472,38 @@ describe("abort, log and diagnostics", () => {
     expect(t.log).toEqual(["TG0", "<ESC ENQ>", "TF1,1", "FG"]);
   });
 });
+
+describe("backing cards (through cut)", () => {
+  const card = testSquarePaths(40, 40, 30, 0);
+
+  it("cuts the outlines first, then re-sets pressure and depth and cuts the cards, repeated per pass", async () => {
+    const t = new FakeTransport(cameo3Responder());
+    const session = await CutterSession.open(t, cameo3);
+    t.writes.length = 0;
+    const phases: CutPhase[] = [];
+    await session.run(
+      { ...job(true), material: { ...STICKER_PAPER, pressure: 8, autoBladeDepth: 3 }, throughCut: { paths: card, material: { ...STICKER_PAPER, id: "backing-card", pressure: 25, autoBladeDepth: 7 }, passes: 2 } },
+      { onPhase: (p) => phases.push(p) }
+    );
+    expect(phases).toContain("cuttingCards");
+    const firstCard = t.log.findIndex((c) => c === "FX25,1");
+    expect(firstCard).toBeGreaterThan(t.log.indexOf("FX8,1"));
+    expect(t.log).toContain("TF7,1");
+    expect(t.log.indexOf("TF7,1")).toBeGreaterThan(t.log.findIndex((c) => /^D\d/.test(c)));
+    // the mat command and the mark scan aren't repeated for the second pass
+    expect(t.log.filter((c) => c.startsWith("TB123"))).toHaveLength(1);
+    expect(t.log.filter((c) => c.startsWith("TG"))).toHaveLength(1);
+    // two passes of the card square: its 4 draws appear twice after the setup
+    const afterRetune = t.log.slice(firstCard);
+    expect(afterRetune.filter((c) => /^D\d/.test(c)).length).toBeGreaterThanOrEqual(8);
+  });
+
+  it("traces the cards once, blade up, in a dry run, without changing the blade settings", async () => {
+    const t = new FakeTransport(cameo3Responder());
+    const session = await CutterSession.open(t, cameo3);
+    t.writes.length = 0;
+    await session.run({ ...job(true), dryRun: true, throughCut: { paths: card, material: { ...STICKER_PAPER, pressure: 25, autoBladeDepth: 7 }, passes: 3 } });
+    expect(t.log).not.toContain("FX25,1");
+    expect(t.log.some((c) => /^D\d/.test(c))).toBe(false);
+  });
+});

@@ -397,6 +397,12 @@ export class GraphtecProtocol implements CutterProtocol {
     await this.send([moveCommand(xMm + this.model.marginLeftMm, yMm + this.model.marginTopMm)]);
   }
 
+  async retune(material: CutMaterial): Promise<void> {
+    // Only the blade settings: the mat and tool commands before them, and the registration, stay as they are.
+    const cmds = setupCommands(this.model, material).slice(matCommands(this.model).length);
+    await this.send(cmds);
+  }
+
   async confirmManualRegmarks(spec: RegmarkSpec): Promise<void> {
     this.drain();
     await this.send([manualRegmarkCommand(spec, this.model.regmarkArgOrder)]);
