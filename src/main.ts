@@ -15,7 +15,7 @@ import { renderArtworkPng, studio3StickerFor, type Studio3Image } from "./lib/st
 import studio3TemplateUrl from "./lib/studio3Template.studio3?url";
 import { printSvg } from "./lib/print";
 import { flattenForPrint } from "./lib/printArtwork";
-import { PAPER_TYPES } from "./lib/paperTypes";
+import { PAPER_TYPES, type PaperType } from "./lib/paperTypes";
 import { createAutosaver, loadSnapshot, saveSnapshot } from "./lib/autosave";
 import { getInitialTheme, applyTheme, type Theme } from "./lib/theme";
 import { isSupportedBrowser, showUnsupportedBrowserAlert } from "./lib/browserCheck";
@@ -237,6 +237,9 @@ const cardPassesSlider = document.getElementById("cardPassesSlider") as HTMLInpu
 const cardPassesValue = document.getElementById("cardPassesValue") as HTMLSpanElement;
 const savePresetBtn = document.getElementById("savePresetBtn") as HTMLButtonElement;
 const forgetPresetBtn = document.getElementById("forgetPresetBtn") as HTMLButtonElement;
+const newPaperBtn = document.getElementById("newPaperBtn") as HTMLButtonElement;
+const renamePaperBtn = document.getElementById("renamePaperBtn") as HTMLButtonElement;
+const deletePaperBtn = document.getElementById("deletePaperBtn") as HTMLButtonElement;
 const regmarksToggle = document.getElementById("regmarksToggle") as HTMLInputElement;
 const regmarkStyleToggle = document.getElementById("regmarkStyleToggle") as HTMLDivElement;
 
@@ -321,26 +324,86 @@ function addSheetOption(s: SheetSize, i: number) {
 }
 SHEET_SIZES.forEach(addSheetOption);
 
-// Grouped so it's obvious which stocks are adhesive sticker sheets and which are plain paper.
-const PAPER_GROUPS = [
-  { title: "Adhesive sticker sheets", adhesive: true },
-  { title: "Plain paper (no adhesive)", adhesive: false },
-];
-for (const group of PAPER_GROUPS) {
-  const types = PAPER_TYPES.filter((pt) => pt.adhesive === group.adhesive);
-  if (types.length === 0) continue;
-  const title = document.createElement("div");
-  title.className = "paper-group-title";
-  title.textContent = group.title;
-  paperTypeGrid.appendChild(title);
-  types.forEach(addPaperSwatch);
+// Paper types of the user's own ("My papers"): saved in this browser, each with its cut settings and
+// through-cut card settings. They behave like White sticker for artwork colour and borders.
+const MY_PAPERS_KEY = "cameocut5.myPapers";
+interface MyPaper {
+  id: string;
+  name: string;
+  hue: number; // swatch colour
+  speed: number;
+  pressure: number;
+  depth: number;
+  card: { pressure: number; depth: number; passes: number };
 }
 
-function addPaperSwatch(pt: (typeof PAPER_TYPES)[number]) {
+function loadMyPapers(): MyPaper[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(MY_PAPERS_KEY) ?? "[]") as MyPaper[];
+    return Array.isArray(v) ? v.filter((p) => typeof p?.id === "string" && typeof p.name === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+let myPapers: MyPaper[] = loadMyPapers();
+
+function storeMyPapers() {
+  try {
+    localStorage.setItem(MY_PAPERS_KEY, JSON.stringify(myPapers));
+  } catch {
+    // storage unavailable: the paper types just won't be kept
+  }
+}
+
+function isMyPaper(id: string): boolean {
+  return myPapers.some((p) => p.id === id);
+}
+
+function myPaperToType(p: MyPaper): PaperType {
+  const white = PAPER_TYPES[0];
+  return {
+    ...white,
+    id: p.id,
+    name: p.name,
+    swatch: `hsl(${p.hue} 65% 62%)`,
+    cutMaterial: { id: p.id, name: p.name, mediaId: white.cutMaterial.mediaId, speed: p.speed, pressure: p.pressure, autoBladeDepth: p.depth },
+  };
+}
+
+function allPaperTypes(): PaperType[] {
+  return [...PAPER_TYPES, ...myPapers.map(myPaperToType)];
+}
+
+// Grouped so it's obvious which stocks are adhesive sticker sheets and which are plain paper.
+function renderPaperGrid() {
+  paperTypeGrid.innerHTML = "";
+  const groups = [
+    { title: "Adhesive sticker sheets", types: PAPER_TYPES.filter((pt) => pt.adhesive) },
+    { title: "Plain paper (no adhesive)", types: PAPER_TYPES.filter((pt) => !pt.adhesive) },
+    { title: "My papers", types: myPapers.map(myPaperToType) },
+  ];
+  for (const group of groups) {
+    if (group.types.length === 0) continue;
+    const title = document.createElement("div");
+    title.className = "paper-group-title";
+    title.textContent = group.title;
+    paperTypeGrid.appendChild(title);
+    group.types.forEach(addPaperSwatch);
+  }
+}
+
+function addPaperSwatch(pt: PaperType) {
   const btn = document.createElement("button");
   btn.className = "paper-swatch" + (pt.id === state.paperTypeId ? " active" : "");
   btn.dataset.paperId = pt.id;
-  btn.innerHTML = `<span class="paper-swatch-color" style="background:${pt.swatch}"></span><span class="paper-swatch-label">${pt.name}</span>`;
+  const color = document.createElement("span");
+  color.className = "paper-swatch-color";
+  color.style.background = pt.swatch;
+  const label = document.createElement("span");
+  label.className = "paper-swatch-label";
+  label.textContent = pt.name; // set as text: a name the user typed
+  btn.append(color, label);
   btn.addEventListener("click", () => {
     state.paperTypeId = pt.id;
     applyPaperPreset(); // the settings remembered for this paper type, else its own speed, pressure and depth
@@ -350,6 +413,7 @@ function addPaperSwatch(pt: (typeof PAPER_TYPES)[number]) {
   });
   paperTypeGrid.appendChild(btn);
 }
+renderPaperGrid();
 
 // ---- helpers ----
 function uid(): string {
@@ -382,6 +446,7 @@ interface PaperPreset {
   speed: number;
   pressure: number;
   depth: number;
+  card?: { pressure: number; depth: number; passes: number };
 }
 
 function loadPresets(): Record<string, PaperPreset> {
@@ -401,10 +466,22 @@ function storePresets(p: Record<string, PaperPreset>) {
 }
 
 function applyPaperPreset() {
-  const pr = loadPresets()[state.paperTypeId];
-  state.cutSpeed = pr?.speed ?? null;
+  const mine = myPapers.find((p) => p.id === state.paperTypeId);
+  const pr = mine ? undefined : loadPresets()[state.paperTypeId];
+  state.cutSpeed = pr?.speed ?? null; // for a paper of the user's own these are the paper's own values
   state.cutPressure = pr?.pressure ?? null;
   state.cutDepth = pr?.depth ?? null;
+  const card = mine?.card ?? pr?.card;
+  if (card) {
+    state.cardPressure = card.pressure;
+    state.cardDepth = card.depth;
+    state.cardPasses = card.passes;
+  }
+}
+
+function currentSettingsSnapshot() {
+  const m = currentCutMaterial();
+  return { speed: m.speed, pressure: m.pressure, depth: m.autoBladeDepth, card: { pressure: state.cardPressure, depth: state.cardDepth, passes: state.cardPasses } };
 }
 
 /** Cut settings for the selected paper type, with the speed, pressure and depth sliders' choices if they've been moved. */
@@ -418,8 +495,8 @@ function currentColorAdjust(): ColorAdjust {
   return state.colorAdjust ?? currentPaperType().colorAdjust ?? NO_COLOR_ADJUST;
 }
 
-function currentPaperType() {
-  return PAPER_TYPES.find((p) => p.id === state.paperTypeId) ?? PAPER_TYPES[0];
+function currentPaperType(): PaperType {
+  return allPaperTypes().find((p) => p.id === state.paperTypeId) ?? PAPER_TYPES[0];
 }
 
 function currentSheet(): SheetSize {
@@ -2139,10 +2216,14 @@ function renderCutter() {
 
   const m = currentCutMaterial();
   const { speed: defaultSpeed, pressure: defaultPressure, autoBladeDepth: defaultDepth } = currentPaperType().cutMaterial;
-  const preset = loadPresets()[state.paperTypeId];
-  cutterMaterialEl.textContent = `Cut settings: ${m.name}${preset ? " (your saved settings)" : ""}`;
+  const mine = isMyPaper(state.paperTypeId);
+  const preset = mine ? undefined : loadPresets()[state.paperTypeId];
+  cutterMaterialEl.textContent = `Paper: ${m.name}${mine ? " (one of your papers)" : preset ? " (your saved settings)" : ""}`;
   forgetPresetBtn.hidden = !preset;
-  savePresetBtn.disabled = running;
+  savePresetBtn.textContent = mine ? "Save changes to this paper" : "Remember for this paper";
+  savePresetBtn.title = mine ? "Keep the speed, pressure, blade depth and card settings above in this paper type" : "Remember this speed, pressure and depth whenever you pick this paper type";
+  renamePaperBtn.hidden = deletePaperBtn.hidden = !mine;
+  savePresetBtn.disabled = newPaperBtn.disabled = renamePaperBtn.disabled = deletePaperBtn.disabled = running;
   if (c.session) {
     // Keeps the last cutter's ranges while disconnected (a Cameo 5 Alpha takes pressure up to 40).
     cutSpeedSlider.max = String(c.session.model.speedRange[1]);
@@ -2466,11 +2547,55 @@ colorAdjustResetBtn.addEventListener("click", () => {
 });
 
 savePresetBtn.addEventListener("click", () => {
-  const m = currentCutMaterial();
+  const snap = currentSettingsSnapshot();
+  const mine = myPapers.find((p) => p.id === state.paperTypeId);
+  if (mine) {
+    // A paper type of the user's own: the button saves changes to it.
+    Object.assign(mine, { speed: snap.speed, pressure: snap.pressure, depth: snap.depth, card: snap.card });
+    storeMyPapers();
+    applyPaperPreset(); // the sliders now sit on the paper's own values
+    recompute();
+    return;
+  }
   const all = loadPresets();
-  all[state.paperTypeId] = { speed: m.speed, pressure: m.pressure, depth: m.autoBladeDepth };
+  all[state.paperTypeId] = snap;
   storePresets(all);
   renderCutter();
+});
+newPaperBtn.addEventListener("click", () => {
+  const name = window.prompt("Name for your new paper type (it keeps the speed, pressure, blade depth and card settings you have now):", "")?.trim();
+  if (!name) return;
+  const snap = currentSettingsSnapshot();
+  const id = `my-${uid()}`;
+  const hue = (myPapers.length * 47 + 200) % 360;
+  myPapers.push({ id, name: name.slice(0, 40), hue, ...snap });
+  storeMyPapers();
+  state.paperTypeId = id;
+  applyPaperPreset();
+  state.colorAdjust = null;
+  renderPaperGrid();
+  recompute();
+});
+renamePaperBtn.addEventListener("click", () => {
+  const mine = myPapers.find((p) => p.id === state.paperTypeId);
+  if (!mine) return;
+  const name = window.prompt("New name:", mine.name)?.trim();
+  if (!name) return;
+  mine.name = name.slice(0, 40);
+  storeMyPapers();
+  renderPaperGrid();
+  renderCutter();
+});
+deletePaperBtn.addEventListener("click", () => {
+  const mine = myPapers.find((p) => p.id === state.paperTypeId);
+  if (!mine || !window.confirm(`Delete the paper type “${mine.name}”? Your stickers aren't affected.`)) return;
+  myPapers = myPapers.filter((p) => p.id !== mine.id);
+  storeMyPapers();
+  state.paperTypeId = PAPER_TYPES[0].id;
+  applyPaperPreset();
+  state.colorAdjust = null;
+  renderPaperGrid();
+  recompute();
 });
 forgetPresetBtn.addEventListener("click", () => {
   const all = loadPresets();
@@ -2738,7 +2863,7 @@ async function restoreSheet(): Promise<void> {
   if (!isSavedSheet(saved) || state.designs.length > 0) return; // don't replace anything added meanwhile
   try {
     const { settings, sheet, designs } = saved;
-    const paperTypeId = PAPER_TYPES.some((p) => p.id === settings.paperTypeId) ? settings.paperTypeId : state.paperTypeId;
+    const paperTypeId = allPaperTypes().some((p) => p.id === settings.paperTypeId) ? settings.paperTypeId : state.paperTypeId;
     Object.assign(state, settings, { paperTypeId });
     state.sheetIndex = sheetIndexFor(sheet.widthMm, sheet.heightMm);
     state.designs = designs;

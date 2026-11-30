@@ -248,9 +248,8 @@
               </div>
             </div>
 
-            <div class="panel-block" id="cutterBlock">
-              <div class="block-title">Cutter</div>
-              <div id="cutterStatusRow" class="cutter-status" data-state="off"><span class="status-dot" aria-hidden="true"></span><span id="cutterStatus">Not connected</span></div>
+            <div class="panel-block" id="cutSettingsBlock">
+              <div class="block-title">Cut settings</div>
               <div id="cutterMaterial" class="hint-text cutter-material"></div>
               <div id="cutEstimate" class="hint-text"></div>
               <label class="field-label cutter-speed">
@@ -269,6 +268,17 @@
                 <button id="savePresetBtn" class="btn-secondary small" title="Remember this speed, pressure and depth whenever you pick this paper type">Remember for this paper</button>
                 <button id="forgetPresetBtn" class="btn-secondary small" hidden>Forget</button>
               </div>
+              <div class="cutter-buttons">
+                <button id="newPaperBtn" class="btn-secondary small" title="Save the speed, pressure, blade depth and card settings above as a paper type of your own">New paper type…</button>
+                <button id="renamePaperBtn" class="btn-secondary small" hidden>Rename</button>
+                <button id="deletePaperBtn" class="btn-secondary small" hidden>Delete</button>
+              </div>
+              <div class="hint-text">Pick a paper type under <strong>Paper Type</strong>, set the sliders, then <strong>New paper type…</strong> to keep them under your own name (they appear in <em>My papers</em>). On a paper type of your own, the first button saves changes to it.</div>
+            </div>
+
+            <div class="panel-block" id="cutterBlock">
+              <div class="block-title">Cutter</div>
+              <div id="cutterStatusRow" class="cutter-status" data-state="off"><span class="status-dot" aria-hidden="true"></span><span id="cutterStatus">Not connected</span></div>
               <div class="cutter-buttons">
                 <button id="cutterConnectBtn" class="btn-secondary small">Connect…</button>
                 <button id="cutterHomeBtn" class="btn-secondary small" disabled hidden>Home</button>
