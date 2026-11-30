@@ -41,6 +41,12 @@ registration marks, and allows pressure up to 40. Its mark-search tuning is copi
 and hasn't been confirmed on hardware yet: start with **Test cut**, then a **Dry run**, before a
 real print-and-cut sheet. On Linux, its udev rule needs `idVendor=="3844"` instead of `0b4d`.
 
+Learned on hardware (firmware V1.03, Bluetooth LE, 2026-11-30): connecting and identifying work.
+Its mark search answers after about **47-48 s**, longer than the 40 s other models get, so the
+app waits up to 120 s for it. With 40 s, each retry was sent while the cutter was still scanning
+and read the previous search's late answer. Besides `0` (found) and `-1` (not found), it once
+answered `1`; what that means isn't known yet.
+
 ## macOS
 
 Nothing to install. Quit Silhouette Studio (it holds the USB connection), plug in the cutter, and

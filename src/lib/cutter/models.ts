@@ -38,6 +38,12 @@ export interface CutterModel {
    */
   alsoReadsRegmarks?: ("standard" | "four_corner")[];
   /**
+   * How long one mark search may take before it counts as failed, if not the default 40 s. A Cameo 5
+   * Alpha answers its search after about 47-48 s (log, 2026-11-30), so 40 s cut it off and the retry
+   * was sent while it was still scanning, which then read the earlier search's late answer.
+   */
+  regmarkTimeoutMs?: number;
+  /**
    * Order of the mark-to-mark distances in the mark-search commands (TB123 / TB23). Graphtec.py
    * sends height first; the Silhouette Studio trace in upstream's Commands.md shows width first.
    * Which one a model really expects is being confirmed on hardware with the calibration cut.
@@ -153,6 +159,7 @@ export const CUTTER_MODELS: CutterModel[] = [
     marginTopMm: 0,
     regmarks: "standard",
     alsoReadsRegmarks: ["four_corner"],
+    regmarkTimeoutMs: 120_000,
     regmarkArgOrder: "height_width",
     homeCommand: null,
     regmarkScanOffsetMm: 6,

@@ -13,6 +13,10 @@ describe("Cameo 5 Alpha", () => {
     expect(modelForBluetoothFirmware("CAMEO 4 V1.10")?.model.id).toBe("silhouette-cameo4");
   });
 
+  it("waits long enough for its mark search (it answers after about 48 s)", () => {
+    expect(modelForUsb(0x3844, 0x0001)!.regmarkTimeoutMs! >= 90_000).toBe(true);
+  });
+
   it("accepts both standard and four-corner registration marks", () => {
     const model = modelForUsb(0x3844, 0x0001)!;
     const sheet = { name: "Letter", widthMm: 215.9, heightMm: 279.4 };

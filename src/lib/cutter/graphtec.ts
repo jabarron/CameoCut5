@@ -39,7 +39,7 @@ const TOOL_EMPTY = 0;
 const TOOL_AUTOBLADE = 2;
 const BLADE_DIAMETER_MM = 0.9;
 const CLIP_FUZZ_MM = 0.05; // one device step; points this close outside the clip box are fine
-/** How long a mark search may take before it counts as failed. */
+/** How long a mark search may take before it counts as failed, unless the model sets regmarkTimeoutMs. */
 const REGMARK_TIMEOUT_MS = 40_000;
 
 /**
@@ -366,13 +366,14 @@ export class GraphtecProtocol implements CutterProtocol {
    * followed restarted the cutter's scan partway through the marks.
    */
   private async awaitRegistration(): Promise<void> {
-    const deadline = Date.now() + REGMARK_TIMEOUT_MS; // the optical search can take a while
+    const timeoutMs = this.model.regmarkTimeoutMs ?? REGMARK_TIMEOUT_MS;
+    const deadline = Date.now() + timeoutMs; // the optical search can take a while
     for (;;) {
       let reply: string;
       try {
         reply = await this.readReply(Math.max(1, deadline - Date.now()));
       } catch (e) {
-        if (e instanceof TransportTimeoutError) throw new RegmarkNotFoundError(`no reply within ${REGMARK_TIMEOUT_MS / 1000} s`, false);
+        if (e instanceof TransportTimeoutError) throw new RegmarkNotFoundError(`no reply within ${timeoutMs / 1000} s`, false);
         throw e;
       }
       if (isMovementEvent(reply)) continue;
