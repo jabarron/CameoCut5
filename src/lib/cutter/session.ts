@@ -188,7 +188,8 @@ export class CutterSession {
     this.busy = true;
     this.noteJob(job);
     const resume = job.dryRun ? undefined : resumeFrom;
-    if (resume) this.log.note(`resuming: ${resume.stage} pass ${resume.pass + 1}, ${resume.done} outlines already cut`);
+    if (resume) this.log.note(`resuming: ${resume.stage} stage, ${resume.done} cuts already done`);
+    if (resume?.stage === "cards" && !(job.throughCut && job.throughCut.paths.length > 0)) throw new Error("This job has no backing cards to carry on with");
     try {
       events.onPhase?.("waiting");
       // Note: a Cameo 3 (firmware V1.40) reports "ready" even with no mat loaded, so this can't be
@@ -226,6 +227,7 @@ export class CutterSession {
       events.onPhase?.("cutting");
       // Pause on the cutter's own screen shows up as status "paused" until Resume.
       let paused = false;
+      let stage: CutPhase = "cutting"; // what the UI shows again after a pause: "cuttingCards" once the cards start
       const onStatus = (s: CutterStatus) => {
         if (s === "paused" && !paused) {
           paused = true;
@@ -234,7 +236,7 @@ export class CutterSession {
         } else if (s !== "paused" && paused) {
           paused = false;
           this.log.note("resumed");
-          events.onPhase?.("cutting");
+          events.onPhase?.(stage);
         }
       };
       // A dry run sends one move at a time (see GraphtecProtocol.cut), so trace each outline
@@ -264,6 +266,7 @@ export class CutterSession {
       if (through) {
         const m = through.material;
         const cardPaths = job.dryRun ? through.paths.map((p) => simplify(p, DRY_RUN_TOLERANCE_MM)) : through.paths;
+        stage = "cuttingCards";
         events.onPhase?.("cuttingCards");
         this.log.note(`through cut: ${cardPaths.length} cards x ${throughPasses} pass(es), material p${m.pressure} s${m.speed} d${m.autoBladeDepth}`);
         if (!job.dryRun) await this.protocol.retune(m);

@@ -57,7 +57,7 @@ export function clearSnapshot(): Promise<void> {
  * Calls `save` once things have been quiet for `delayMs`, and only when `fingerprint()` changed
  * since the last save, so panning and zooming (which also re-render) don't rewrite the artwork.
  */
-export function createAutosaver(fingerprint: () => string, save: () => Promise<void>, delayMs = 800) {
+export function createAutosaver(fingerprint: () => string, save: () => Promise<void>, delayMs = 800, onError?: (e: unknown) => void) {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let lastSaved: string | null = null;
   let enabled = false;
@@ -76,7 +76,10 @@ export function createAutosaver(fingerprint: () => string, save: () => Promise<v
         if (fp === lastSaved) return;
         save().then(
           () => (lastSaved = fp),
-          (e) => console.warn("CameoCut5: autosave failed", e)
+          (e) => {
+            console.warn("CameoCut5: autosave failed", e);
+            onError?.(e);
+          }
         );
       }, delayMs);
     },

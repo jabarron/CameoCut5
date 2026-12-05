@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SHEET_SIZES } from "../sheet";
 import { cameo3Responder, FakeTransport } from "./fakeTransport";
-import { layoutJob, testSquarePaths } from "./job";
+import { closeWithOvercut, layoutJob, testSquarePaths } from "./job";
 import { STICKER_PAPER } from "./materials";
 import { modelById } from "./models";
 import { CutterCancelledError, RegmarkNotFoundError } from "./protocol";
@@ -17,6 +17,9 @@ function job(regmarks: boolean): CutJob {
   const layout = layoutJob(letter, cameo3, regmarks ? "standard" : false);
   return { paths: testSquarePaths(40, 40, 10, 0), ...layout, material: STICKER_PAPER };
 }
+
+/** Where each outline starts: the move that comes right before its first draw. */
+const outlineStarts = (log: string[]) => log.filter((c, i) => c.startsWith("M") && (log[i + 1] ?? "").startsWith("D"));
 
 /** Top-of-search positions (SU) of every mark search sent. */
 const searchTops = (log: string[]) => log.filter((c) => c.startsWith("TB123")).map((c) => Number(c.split(",")[3]));
@@ -495,7 +498,7 @@ describe("backing cards (through cut)", () => {
     expect(t.log.filter((c) => c.startsWith("TG"))).toHaveLength(1);
     // two passes of the card square, one right after the other: its 4 draws appear twice after the setup
     const afterRetune = t.log.slice(firstCard);
-    expect(afterRetune.filter((c) => /^D\d/.test(c)).length).toBeGreaterThanOrEqual(8);
+    expect(afterRetune.filter((c) => /^D\d/.test(c)).length).toBe(8);
   });
 
   it("traces the cards once, blade up, in a dry run, without changing the blade settings", async () => {
@@ -510,24 +513,32 @@ describe("backing cards (through cut)", () => {
 
 describe("resuming a cut", () => {
   const three = [...testSquarePaths(40, 40, 10, 0), ...testSquarePaths(60, 40, 10, 0), ...testSquarePaths(80, 40, 10, 0)];
-  const draws = async (events: Parameters<CutterSession["run"]>[1], resumeFrom?: CutCheckpoint) => {
+  const run = async (events: Parameters<CutterSession["run"]>[1], resumeFrom?: CutCheckpoint) => {
     const t = new FakeTransport(cameo3Responder());
     const session = await CutterSession.open(t, cameo3);
+    t.writes.length = 0;
     await session.run({ ...job(false), paths: three }, events, undefined, resumeFrom);
-    return t.log.filter((c) => /^D\d/.test(c)).length;
+    return t.log;
   };
 
   it("reports each finished outline", async () => {
     const seen: CutCheckpoint[] = [];
-    await draws({ onCheckpoint: (cp) => seen.push(cp) });
+    await run({ onCheckpoint: (cp) => seen.push(cp) });
     expect(seen.map((c) => c.done)).toEqual([1, 2, 3]);
     expect(seen.every((c) => c.stage === "kiss")).toBe(true);
   });
 
-  it("skips the outlines that were already cut", async () => {
-    const all = await draws({});
-    expect(await draws({}, { stage: "kiss", pass: 0, done: 2 })).toBe(all / 3);
-    expect(await draws({}, { stage: "kiss", pass: 0, done: 3 })).toBe(0);
+  it("skips the outlines that were already cut, from the start", async () => {
+    const all = outlineStarts(await run({}));
+    expect(all).toHaveLength(3);
+    expect(outlineStarts(await run({}, { stage: "kiss", pass: 0, done: 2 }))).toEqual([all[2]]);
+    expect(outlineStarts(await run({}, { stage: "kiss", pass: 0, done: 3 }))).toEqual([]);
+  });
+
+  it("refuses to carry on in the cards stage of a job that has no cards", async () => {
+    const t = new FakeTransport(cameo3Responder());
+    const session = await CutterSession.open(t, cameo3);
+    await expect(session.run({ ...job(false), paths: three }, {}, undefined, { stage: "cards", pass: 0, done: 1 })).rejects.toThrow(/no backing cards/);
   });
 });
 
@@ -550,42 +561,59 @@ describe("card passes in place", () => {
     const cards = [...testSquarePaths(20, 20, 10, 0), ...testSquarePaths(60, 20, 10, 0)];
     const seen: CutCheckpoint[] = [];
     await session.run({ ...job(false), paths: [], throughCut: { paths: cards, material: { ...STICKER_PAPER, id: "backing-card" }, passes: 2 } }, { onCheckpoint: (c) => seen.push(c) });
-    expect(seen.map((c) => c.done)).toEqual([1, 2, 3, 4]); // card 1 twice, then card 2 twice
+    expect(seen.map((c) => c.done)).toEqual([1, 2, 3, 4]);
     expect(seen.every((c) => c.stage === "cards" && c.pass === 0)).toBe(true);
+    // card 1 twice, then card 2 twice (not card 1, card 2, card 1, card 2)
+    const starts = outlineStarts(t.log);
+    expect(starts).toHaveLength(4);
+    expect(starts[0]).toBe(starts[1]);
+    expect(starts[2]).toBe(starts[3]);
+    expect(starts[0]).not.toBe(starts[2]);
   });
 
   it("carries on from a card cut that was reached", async () => {
     const t = new FakeTransport(cameo3Responder());
     const session = await CutterSession.open(t, cameo3);
     const cards = [...testSquarePaths(20, 20, 10, 0), ...testSquarePaths(60, 20, 10, 0)];
+    t.writes.length = 0;
     await session.run({ ...job(false), paths: [], throughCut: { paths: cards, material: { ...STICKER_PAPER, id: "backing-card" }, passes: 2 } }, {}, undefined, { stage: "cards", pass: 0, done: 3 });
     expect(t.log.filter((c) => /^D\d/.test(c)).length).toBe(4); // only the last cut of card 2
+    expect(outlineStarts(t.log)).toHaveLength(1);
   });
 });
 
 describe("sticker outline passes", () => {
-  const three = [...testSquarePaths(40, 40, 10, 0), ...testSquarePaths(60, 40, 10, 0)];
-  const draws = async (passes: number, resume?: CutCheckpoint, dryRun = false) => {
+  const two = [...testSquarePaths(40, 40, 10, 0), ...testSquarePaths(60, 40, 10, 0)];
+  const run = async (passes: number, resume?: CutCheckpoint, dryRun = false) => {
     const t = new FakeTransport(cameo3Responder());
     const session = await CutterSession.open(t, cameo3);
+    t.writes.length = 0;
     const seen: number[] = [];
-    await session.run({ ...job(false), paths: three, passes, dryRun }, { onCheckpoint: (c) => seen.push(c.done) }, undefined, resume);
-    return { count: t.log.filter((c) => /^D\d/.test(c)).length, seen };
+    await session.run({ ...job(false), paths: two, passes, dryRun }, { onCheckpoint: (c) => seen.push(c.done) }, undefined, resume);
+    return { log: t.log, seen };
   };
 
   it("cuts each outline all its passes in a row and counts every cut", async () => {
-    const one = await draws(1);
-    const two = await draws(2);
-    expect(two.count).toBe(one.count * 2);
-    expect(two.seen).toEqual([1, 2, 3, 4]);
+    const one = outlineStarts((await run(1)).log);
+    const twice = await run(2);
+    expect(one).toHaveLength(2);
+    expect(outlineStarts(twice.log)).toEqual([one[0], one[0], one[1], one[1]]);
+    expect(twice.seen).toEqual([1, 2, 3, 4]);
   });
 
   it("carries on from a cut that was reached", async () => {
-    const one = await draws(1);
-    expect((await draws(2, { stage: "kiss", pass: 0, done: 3 })).count).toBe(one.count / 2);
+    const one = outlineStarts((await run(1)).log);
+    expect(outlineStarts((await run(2, { stage: "kiss", pass: 0, done: 3 })).log)).toEqual([one[1]]);
   });
 
   it("traces once in a dry run", async () => {
-    expect((await draws(3, undefined, true)).count).toBe(0); // blade up: moves, no draws
+    const moves = (log: string[]) => log.filter((c) => c.startsWith("M")).length;
+    expect(moves((await run(3, undefined, true)).log)).toBe(moves((await run(1, undefined, true)).log));
+  });
+});
+
+describe("closing an outline with an overcut", () => {
+  it("gives up on an outline whose points are all the same", () => {
+    expect(closeWithOvercut([[1, 1], [1, 1], [1, 1]], 2).length).toBeLessThanOrEqual(4);
   });
 });

@@ -337,6 +337,9 @@ export class GraphtecProtocol implements CutterProtocol {
     await this.waitForReady({ timeoutMs: 60_000, pollMs: 250 });
   }
 
+  /** Set by setup(): the holder has a pen or ratchet blade, so the AutoBlade depth tap (TF) is left out. */
+  private skipDepthTap = false;
+
   async setup(material: CutMaterial): Promise<void> {
     const cmds = setupCommands(this.model, material);
     if (this.model.gpglVariant !== "cameo4") return this.send(cmds);
@@ -355,6 +358,7 @@ export class GraphtecProtocol implements CutterProtocol {
     // or is unknown: TF makes the carriage tap the blade down, which is no good for a pen or a
     // ratchet blade.
     const otherTool = !Number.isNaN(tool) && tool !== TOOL_AUTOBLADE && tool !== TOOL_EMPTY;
+    this.skipDepthTap = otherTool;
     await this.send(cmds.slice(matLength).filter((c) => !(otherTool && c.startsWith("TF"))));
   }
 
@@ -399,7 +403,10 @@ export class GraphtecProtocol implements CutterProtocol {
 
   async retune(material: CutMaterial): Promise<void> {
     // Only the blade settings: the mat and tool commands before them, and the registration, stay as they are.
-    const cmds = setupCommands(this.model, material).slice(matCommands(this.model).length);
+    // And no depth tap if setup found something other than an AutoBlade in the holder.
+    const cmds = setupCommands(this.model, material)
+      .slice(matCommands(this.model).length)
+      .filter((c) => !(this.skipDepthTap && c.startsWith("TF")));
     await this.send(cmds);
   }
 

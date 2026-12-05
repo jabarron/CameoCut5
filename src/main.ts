@@ -185,7 +185,12 @@ const state: AppState = {
 };
 
 // Saves the sheet in the browser shortly after each change (see "autosave" near the end).
-const autosaver = createAutosaver(autosaveFingerprint, saveSheet);
+let autosaveWarned = false;
+const autosaver = createAutosaver(autosaveFingerprint, saveSheet, 800, () => {
+  if (autosaveWarned) return;
+  autosaveWarned = true;
+  window.alert("This browser can't keep your sheet (storage is full or blocked), so a reload would lose it. Use Save project to keep a copy.");
+});
 
 applyTheme(state.theme);
 

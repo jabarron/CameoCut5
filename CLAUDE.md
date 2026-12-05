@@ -22,8 +22,8 @@ npm run build                             # tsc + vite build → dist/
 ```
 
 There's no linter; `tsc` is strict about unused locals and parameters, so it serves as the lint
-step. Vite's `base` is `/CameoCut5/`, so the dev URL is
-`http://localhost:5183/CameoCut5/`, not the root. WebUSB needs a secure context, and
+step. Vite's `base` is `./` (assets work under any repo name), so the dev URL is
+`http://localhost:5183/`. WebUSB needs a secure context, and
 `localhost` counts as one.
 
 ## Architecture
@@ -158,6 +158,8 @@ These are read in `main.ts` and documented in `docs/cutter-setup.md`:
 - **Backing cards** (`backingCards.ts`): a second, through-the-backing cut around each sticker. The packer packs
   whole card boxes and offsets the sticker inside (`cardReach`); `session.ts` runs the kiss cut, then `retune()`
   (blade settings only) and the card passes.
+- **Passes**: both the sticker cut (`CutJob.passes`) and the card cut repeat each outline all its passes in a row where it is, so a checkpoint's `done` counts cuts, not outlines (`pass` is always 0).
+- **Auto-reconnect** (`main.ts` `autoReconnect`): after a Bluetooth drop it retries the same device every 4 s for 3 min; a cut under way is never restarted by itself.
 - **Resume** (`session.ts` `CutCheckpoint`, `graphtec.ts` `startAt`/`onOutlineDone`): the cut reports each finished
   outline; when the link drops, `main.ts` keeps a `ResumeInfo` in `localStorage` (`cameocut5.resume`) with the layout
   fingerprint, and Resume cut carries on from that outline with the same blade settings. A changed sheet refuses.

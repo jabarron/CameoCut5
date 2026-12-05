@@ -41,6 +41,8 @@ export function closeWithOvercut(contour: Contour, overcutMm: number): Contour {
   const ring = openRing(contour);
   if (ring.length < 2) return ring.slice();
   const out: Contour = [...ring, ring[0]];
+  const perimeter = ring.reduce((n, a, i) => n + dist(a, ring[(i + 1) % ring.length]), 0);
+  if (perimeter === 0) return out; // every point the same: nothing to run along
   let remaining = overcutMm;
   for (let i = 0; remaining > 1e-9; i = (i + 1) % ring.length) {
     const a = ring[i];
