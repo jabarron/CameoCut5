@@ -77,32 +77,23 @@
           <div class="control-scroll">
             <div class="panel-block">
               <div class="block-title">Project</div>
-              <div class="export-buttons">
+              <div class="cutter-buttons">
                 <button id="saveProjectBtn" class="btn-secondary small">Save project</button>
                 <button id="openProjectBtn" class="btn-secondary small">Open project</button>
-              </div>
-              <div class="hint-text">The whole sheet in one file, for a backup or another computer.</div>
-            </div>
-
-            <div class="panel-block">
-              <div class="block-title">Silhouette Studio File</div>
-              <div class="export-buttons">
                 <button id="importStudio3Btn" class="btn-secondary small">Import .studio3</button>
               </div>
-              <div class="hint-text">Open a Studio 5 file to move, resize or delete its stickers. Export .studio3 saves the sheet back.</div>
+              <div class="hint-text">A project is the whole sheet in one file. A Studio 5 file's stickers can be moved, resized or deleted.</div>
             </div>
 
             <div class="panel-block" id="imageBlock" hidden>
               <div class="block-title">Sticker Image</div>
               <div class="file-row">
                 <span id="fileName" class="file-name">—</span>
-                <div class="file-row-buttons">
-                  <button id="addImageBtn" class="btn-secondary small">Add</button>
-                  <button id="selectAllBtn" class="btn-secondary small" title="Select every sticker, to give them all the same size, margin and corners (⌘A)">Select all</button>
-                  <button id="removeImageBtn" class="btn-secondary small">Remove</button>
-                </div>
               </div>
               <div class="cutter-buttons" style="margin-top: 8px;">
+                <button id="addImageBtn" class="btn-secondary small">Add</button>
+                <button id="selectAllBtn" class="btn-secondary small" title="Select every sticker, to give them all the same size, margin and corners (⌘A)">Select all</button>
+                <button id="removeImageBtn" class="btn-secondary small">Remove</button>
                 <button id="duplicateBtn" class="btn-secondary small" title="Copy the selected stickers (Ctrl+C, then Ctrl+V)">Duplicate</button>
                 <button id="pasteBtn" class="btn-secondary small" title="Add an image you copied from another page or app (Ctrl+V)">Paste image</button>
               </div>
@@ -226,6 +217,23 @@
             </div>
 
             <div class="panel-block">
+              <div class="block-title">Offset Margin <span id="marginFor" class="block-title-note"></span></div>
+              <div class="field-label">
+                <label class="field-inline">
+                  Space around artwork:
+                  <input id="marginInput" type="number" min="0.2" max="10" step="0.1" value="1.0" />
+                  mm
+                </label>
+                <input id="marginSlider" type="range" min="0.2" max="10" step="0.1" value="1" aria-label="Space around artwork (mm)" />
+              </div>
+              <label class="checkbox-row" style="margin-top: 10px;">
+                <input id="sharpCornersToggle" type="checkbox" />
+                Preserve sharp corners
+              </label>
+              <div class="hint-text">For logos with right angles. Leave off for curvy artwork.</div>
+            </div>
+
+            <div class="panel-block">
               <div class="block-title">Color Adjust <span id="colorAdjustNote" class="block-title-note"></span></div>
               <label class="field-label">
                 Brightness: <span id="brightnessValue">0</span>
@@ -253,29 +261,14 @@
             </div>
 
             <div class="panel-block">
-              <div class="block-title">Offset Margin <span id="marginFor" class="block-title-note"></span></div>
-              <div class="field-label">
-                <label class="field-inline">
-                  Space around artwork:
-                  <input id="marginInput" type="number" min="0.2" max="10" step="0.1" value="1.0" />
-                  mm
-                </label>
-                <input id="marginSlider" type="range" min="0.2" max="10" step="0.1" value="1" aria-label="Space around artwork (mm)" />
-              </div>
-              <label class="checkbox-row" style="margin-top: 10px;">
-                <input id="sharpCornersToggle" type="checkbox" />
-                Preserve sharp corners
-              </label>
-              <div class="hint-text">For logos with right angles. Leave off for curvy artwork.</div>
-            </div>
-
-            <div class="panel-block">
               <div class="block-title">Quantity</div>
               <div id="copiesRow" class="copies-row">
-                <span>Copies</span>
-                <button id="copiesMinus" class="btn-secondary small" aria-label="One fewer">−</button>
-                <input id="copiesInput" type="number" min="1" max="500" step="1" value="1" />
-                <button id="copiesPlus" class="btn-secondary small" aria-label="One more">+</button>
+                <span class="copies-label">Copies</span>
+                <div class="stepper">
+                  <button id="copiesMinus" type="button" aria-label="One fewer">−</button>
+                  <input id="copiesInput" type="number" min="1" max="500" step="1" value="1" aria-label="Copies" />
+                  <button id="copiesPlus" type="button" aria-label="One more">+</button>
+                </div>
                 <button id="fillStickerBtn" class="btn-secondary small" title="The most copies that fit, backing cards included. With several stickers selected, each gets the same number.">Fill</button>
               </div>
               <div id="copiesNote" class="hint-text" hidden></div>
@@ -365,7 +358,7 @@
               </label>
               <div id="studio3Status" class="hint-text" hidden></div>
               <div id="marksTip" class="hint-text marks-tip" hidden></div>
-              <div class="export-buttons">
+              <div class="export-buttons logic-only">
                 <button id="printBtn" class="btn-primary" disabled>Print</button>
                 <button id="exportStudio3Btn" class="btn-secondary" disabled>Export .studio3</button>
               </div>
@@ -379,7 +372,7 @@
                   </ul>
                 </details>
               </div>
-              <button id="sendToCutterBtn" class="btn-primary" disabled>Send to Cutter</button>
+              <button id="sendToCutterBtn" class="btn-primary logic-only" disabled>Send to Cutter</button>
               <button id="downloadSvgBtn" class="link-btn" disabled>Download SVG</button>
             </div>
           </div>

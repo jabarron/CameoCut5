@@ -1152,15 +1152,67 @@ select {
   margin-top: 8px;
 }
 
+/* Copies: a label, a joined − / number / + control and Fill, all in the panel's own type. */
 .copies-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
-.copies-row span {
+.copies-label {
   flex: 1;
+  font-size: 13px;
+  color: var(--text-muted);
 }
-.copies-row input {
-  width: 64px;
+.stepper {
+  display: inline-flex;
+  align-items: stretch;
+  height: 30px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel-bg);
+  overflow: hidden;
+}
+.stepper button,
+.stepper input {
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: transparent;
+  border: none;
+  margin: 0;
+}
+.stepper button {
+  width: 30px;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.stepper button:hover:not(:disabled) {
+  background: var(--border);
+}
+.stepper button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.stepper input {
+  width: 52px;
   text-align: center;
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  border-radius: 0;
+  padding: 0;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.stepper input::-webkit-outer-spin-button,
+.stepper input::-webkit-inner-spin-button {
+  appearance: none;
+  margin: 0;
+}
+.stepper input:disabled {
+  opacity: 0.4;
+}
+/* Kept in the page because the top bar's buttons press them, but not shown. */
+.logic-only {
+  display: none !important;
 }
