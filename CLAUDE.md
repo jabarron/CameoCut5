@@ -4,11 +4,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Shadow Garage is a browser-only app (vanilla TypeScript + Vite, no framework, no backend) that
+CameoCut5 (forked from spuder/shadow-garage, MIT) is a browser-only app (vanilla TypeScript + Vite, no framework, no backend) that
 turns images into print-and-cut sticker sheets. It traces a die-cut outline, packs stickers onto
 a sheet with Silhouette-style registration marks, prints or exports SVG, and can drive a
-Silhouette Cameo 3 or 4 directly over WebUSB. It's deployed to GitHub Pages at
-`https://spuder.github.io/shadow-garage/` on every push to `master` (`.github/workflows/deploy.yml`).
+Silhouette Cameo 3, 4 or 5 Alpha over WebUSB or Bluetooth. It's deployed to GitHub Pages at
+`https://jabarron.github.io/CameoCut5/` on every push to `main` (`.github/workflows/deploy.yml`).
 
 ## Commands
 
@@ -22,8 +22,8 @@ npm run build                             # tsc + vite build → dist/
 ```
 
 There's no linter; `tsc` is strict about unused locals and parameters, so it serves as the lint
-step. Vite's `base` is `/shadow-garage/`, so the dev URL is
-`http://localhost:5183/shadow-garage/`, not the root. WebUSB needs a secure context, and
+step. Vite's `base` is `/CameoCut5/`, so the dev URL is
+`http://localhost:5183/CameoCut5/`, not the root. WebUSB needs a secure context, and
 `localhost` counts as one.
 
 ## Architecture
@@ -152,3 +152,14 @@ These are read in `main.ts` and documented in `docs/cutter-setup.md`:
 - On screen, the sheet's paper is grey in dark mode (`.sheet-paper` inside `#viewportInner`), but
   print rules force it back to white. Anything added to the sheet SVG must stay white/black/red
   when printed.
+
+## CameoCut5 additions
+
+- **Backing cards** (`backingCards.ts`): a second, through-the-backing cut around each sticker. The packer packs
+  whole card boxes and offsets the sticker inside (`cardReach`); `session.ts` runs the kiss cut, then `retune()`
+  (blade settings only) and the card passes.
+- **Resume** (`session.ts` `CutCheckpoint`, `graphtec.ts` `startAt`/`onOutlineDone`): the cut reports each finished
+  outline; when the link drops, `main.ts` keeps a `ResumeInfo` in `localStorage` (`cameocut5.resume`) with the layout
+  fingerprint, and Resume cut carries on from that outline with the same blade settings. A changed sheet refuses.
+- **Storage**: use `lsGet`/`lsSet` in `main.ts` (blocked storage must not throw). Autosave is IndexedDB.
+- The Cameo 5 Alpha is a `cameo4` variant (four-corner marks, higher pressure range).
