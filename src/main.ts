@@ -7,9 +7,10 @@ import { SHEET_SIZES, nudgeIntoArea, packMixedSheet, stickerKeepout, type Keepou
 import { buildSingleStickerSVG, buildSheetSVG, type RenderOptions, type SheetItem } from "./lib/svgBuilder";
 import { bakeColorAdjust, COLOR_ADJUST_KEYS, isNoColorAdjust, NO_COLOR_ADJUST, type ColorAdjust } from "./lib/colorAdjust";
 import { getRegmarkKeepoutRects, REGMARK_ORIGIN_MM } from "./lib/regmarks";
-import { cardContour, cardSize, cardSpec, cardWasEnlarged, cardsOverlaySVG, DEFAULT_CARD_BORDER_MM, DEFAULT_CARD_RADIUS_MM, DEFAULT_FIXED_CARD_MM, type CardMode, type CardOptions, type CardSpec } from "./lib/backingCards";
+import { cardContour, cardSize, cardSpec, cardWasEnlarged, cardsOverlaySVG, DEFAULT_CARD_BORDER_MM, DEFAULT_CARD_CUT, DEFAULT_CARD_RADIUS_MM, DEFAULT_FIXED_CARD_MM, type CardMode, type CardOptions, type CardSpec } from "./lib/backingCards";
 import { findRangeProblems, noCutZonesSVG, rangeProblemsSVG, rangeProblemsText, withNoCutZones, type RangeProblem } from "./lib/noCutZones";
 import { downloadBlob, downloadSvgString } from "./lib/download";
+import { decodeProject, encodeProject, PROJECT_EXTENSION } from "./lib/projectFile";
 import { parseStudio3, writeStudio3, type Studio3Document, type Studio3Placement } from "./lib/studio3";
 import { renderArtworkPng, studio3StickerFor, type Studio3Image } from "./lib/studio3Artwork";
 import studio3TemplateUrl from "./lib/studio3Template.studio3?url";
@@ -39,7 +40,7 @@ const MIN_SIZE_MM = 0.25 * MM_PER_IN;
 type Tab = "design" | "sheet";
 type FillMode = "single" | "fill";
 
-type CutKind = "sheet" | "test" | "calibration";
+type CutKind = "sheet" | "test" | "testCard" | "calibration";
 
 interface CutterUiState {
   session: CutterSession | null;
@@ -155,9 +156,9 @@ const state: AppState = {
   cardWidthMm: DEFAULT_FIXED_CARD_MM.w,
   cardHeightMm: DEFAULT_FIXED_CARD_MM.h,
   cardNotch: true,
-  cardPressure: 25,
-  cardDepth: 7,
-  cardPasses: 2,
+  cardPressure: DEFAULT_CARD_CUT.pressure,
+  cardDepth: DEFAULT_CARD_CUT.depth,
+  cardPasses: DEFAULT_CARD_CUT.passes,
   colorAdjust: null,
   printCutLines: false,
   regmarksEnabled: true,
@@ -185,6 +186,9 @@ applyTheme(state.theme);
 // ---- element refs ----
 const fileInput = document.getElementById("fileInput") as HTMLInputElement;
 const studio3Input = document.getElementById("studio3Input") as HTMLInputElement;
+const projectInput = document.getElementById("projectInput") as HTMLInputElement;
+const saveProjectBtn = document.getElementById("saveProjectBtn") as HTMLButtonElement;
+const openProjectBtn = document.getElementById("openProjectBtn") as HTMLButtonElement;
 const importStudio3Btn = document.getElementById("importStudio3Btn") as HTMLButtonElement;
 const exportStudio3Btn = document.getElementById("exportStudio3Btn") as HTMLButtonElement;
 const studio3StatusEl = document.getElementById("studio3Status") as HTMLDivElement;
@@ -222,7 +226,6 @@ const sharpCornersToggle = document.getElementById("sharpCornersToggle") as HTML
 const gapInput = document.getElementById("gapInput") as HTMLInputElement;
 const gapValue = document.getElementById("gapValue") as HTMLSpanElement;
 
-const fillModeToggle = document.getElementById("fillModeToggle") as HTMLDivElement;
 const rotateToggle = document.getElementById("rotateToggle") as HTMLInputElement;
 const noCutZonesToggle = document.getElementById("noCutZonesToggle") as HTMLInputElement;
 const cardsToggle = document.getElementById("cardsToggle") as HTMLInputElement;
@@ -239,6 +242,8 @@ const cardHeightInput = document.getElementById("cardHeightInput") as HTMLInputE
 const cardNotchToggle = document.getElementById("cardNotchToggle") as HTMLInputElement;
 const copiesInput = document.getElementById("copiesInput") as HTMLInputElement;
 const fillStickerBtn = document.getElementById("fillStickerBtn") as HTMLButtonElement;
+const copiesMinus = document.getElementById("copiesMinus") as HTMLButtonElement;
+const copiesPlus = document.getElementById("copiesPlus") as HTMLButtonElement;
 const copiesNote = document.getElementById("copiesNote") as HTMLDivElement;
 const cutEstimateEl = document.getElementById("cutEstimate") as HTMLDivElement;
 const cardBorderSlider = document.getElementById("cardBorderSlider") as HTMLInputElement;
@@ -267,6 +272,7 @@ const panelResizer = document.getElementById("panelResizer") as HTMLDivElement;
 const newPaperBtn = document.getElementById("newPaperBtn") as HTMLButtonElement;
 const renamePaperBtn = document.getElementById("renamePaperBtn") as HTMLButtonElement;
 const deletePaperBtn = document.getElementById("deletePaperBtn") as HTMLButtonElement;
+const restorePapersBtn = document.getElementById("restorePapersBtn") as HTMLButtonElement;
 const regmarksToggle = document.getElementById("regmarksToggle") as HTMLInputElement;
 const regmarkStyleToggle = document.getElementById("regmarkStyleToggle") as HTMLDivElement;
 
@@ -296,6 +302,8 @@ const cutterDialogDisconnectBtn = document.getElementById("cutterDialogDisconnec
 const cutterDialogError = document.getElementById("cutterDialogError") as HTMLDivElement;
 const cutterDialogHint = document.getElementById("cutterDialogHint") as HTMLDivElement;
 const cutterTestBtn = document.getElementById("cutterTestBtn") as HTMLButtonElement;
+const cardTestBtn = document.getElementById("cardTestBtn") as HTMLButtonElement;
+const cardRememberBtn = document.getElementById("cardRememberBtn") as HTMLButtonElement;
 const cutterHomeBtn = document.getElementById("cutterHomeBtn") as HTMLButtonElement;
 const rawBlock = document.getElementById("rawBlock") as HTMLDivElement;
 const rawInput = document.getElementById("rawInput") as HTMLTextAreaElement;
@@ -398,16 +406,44 @@ function myPaperToType(p: MyPaper): PaperType {
   };
 }
 
+// The paper types that come with the app can be renamed and removed too; that's kept as overrides.
+const PAPER_OVERRIDES_KEY = "cameocut5.paperOverrides";
+interface PaperOverrides {
+  names: Record<string, string>;
+  hidden: string[];
+}
+
+function loadPaperOverrides(): PaperOverrides {
+  try {
+    const v = JSON.parse(lsGet(PAPER_OVERRIDES_KEY) ?? "null") as Partial<PaperOverrides> | null;
+    return { names: v?.names && typeof v.names === "object" ? v.names : {}, hidden: Array.isArray(v?.hidden) ? v.hidden : [] };
+  } catch {
+    return { names: {}, hidden: [] };
+  }
+}
+
+let paperOverrides: PaperOverrides = loadPaperOverrides();
+
+function storePaperOverrides() {
+  const none = Object.keys(paperOverrides.names).length === 0 && paperOverrides.hidden.length === 0;
+  lsSet(PAPER_OVERRIDES_KEY, none ? null : JSON.stringify(paperOverrides));
+}
+
+/** The built-in paper types as the user sees them: renamed ones renamed, deleted ones gone. */
+function builtInPapers(): PaperType[] {
+  return PAPER_TYPES.filter((p) => !paperOverrides.hidden.includes(p.id)).map((p) => (paperOverrides.names[p.id] ? { ...p, name: paperOverrides.names[p.id] } : p));
+}
+
 function allPaperTypes(): PaperType[] {
-  return [...PAPER_TYPES, ...myPapers.map(myPaperToType)];
+  return [...builtInPapers(), ...myPapers.map(myPaperToType)];
 }
 
 // Grouped so it's obvious which stocks are adhesive sticker sheets and which are plain paper.
 function renderPaperGrid() {
   paperTypeGrid.innerHTML = "";
   const groups = [
-    { title: "Adhesive sticker sheets", types: PAPER_TYPES.filter((pt) => pt.adhesive) },
-    { title: "Plain paper (no adhesive)", types: PAPER_TYPES.filter((pt) => !pt.adhesive) },
+    { title: "Adhesive sticker sheets", types: builtInPapers().filter((pt) => pt.adhesive) },
+    { title: "Plain paper (no adhesive)", types: builtInPapers().filter((pt) => !pt.adhesive) },
     { title: "My papers", types: myPapers.map(myPaperToType) },
   ];
   for (const group of groups) {
@@ -440,6 +476,7 @@ function addPaperSwatch(pt: PaperType) {
   });
   paperTypeGrid.appendChild(btn);
 }
+if (!allPaperTypes().some((p) => p.id === state.paperTypeId)) state.paperTypeId = allPaperTypes()[0]?.id ?? PAPER_TYPES[0].id;
 renderPaperGrid();
 
 // localStorage can throw (blocked storage); these never do.
@@ -515,12 +552,11 @@ function applyPaperPreset() {
   state.cutSpeed = pr?.speed ?? null; // for a paper of the user's own these are the paper's own values
   state.cutPressure = pr?.pressure ?? null;
   state.cutDepth = pr?.depth ?? null;
-  const card = mine?.card ?? pr?.card;
-  if (card) {
-    state.cardPressure = card.pressure;
-    state.cardDepth = card.depth;
-    state.cardPasses = card.passes;
-  }
+  // A paper with no saved card settings gets the gentle defaults, never the last paper's values.
+  const card = mine?.card ?? pr?.card ?? DEFAULT_CARD_CUT;
+  state.cardPressure = card.pressure;
+  state.cardDepth = card.depth;
+  state.cardPasses = card.passes;
 }
 
 function currentSettingsSnapshot() {
@@ -540,7 +576,7 @@ function currentColorAdjust(): ColorAdjust {
 }
 
 function currentPaperType(): PaperType {
-  return allPaperTypes().find((p) => p.id === state.paperTypeId) ?? PAPER_TYPES[0];
+  return allPaperTypes().find((p) => p.id === state.paperTypeId) ?? allPaperTypes()[0] ?? PAPER_TYPES[0];
 }
 
 function currentSheet(): SheetSize {
@@ -727,14 +763,14 @@ function fitPinnedToSheet(sheet: SheetSize): number {
  * Lays the current designs out on the current sheet and resolves each placement to a renderable
  * SheetItem. Pinned stickers stay where they are; the rest are packed into the space around them.
  */
-function computeSheetItems(sheet: SheetSize, copiesOverride?: { id: string; copies: number }): { placements: MixedPlacement[]; items: SheetItem[] } {
+function computeSheetItems(sheet: SheetSize, copiesOverride?: { ids: Set<string>; copies: number }): { placements: MixedPlacement[]; items: SheetItem[] } {
   fitPinnedToSheet(sheet);
   const ready = state.designs.filter((d) => d.design);
   const pinned = ready.filter((d) => d.pinned);
   // With backing cards on the packer places whole cards (each sticker's card-sized box), so they
   // can't overlap; the sticker is then moved to the middle of its card.
   const boxFor = (d: StickerDesign) => (state.backingCards ? cardSize(d.design!.actualWmm, d.design!.actualHmm, cardOptions()) : { w: d.design!.actualWmm, h: d.design!.actualHmm });
-  const copiesOf = (d: StickerDesign) => (state.fillMode === "single" ? Math.max(1, Math.floor(copiesOverride?.id === d.id ? copiesOverride.copies : (d.copies ?? 1))) : 1);
+  const copiesOf = (d: StickerDesign) => (state.fillMode === "single" ? Math.max(1, Math.floor(copiesOverride?.ids.has(d.id) ? copiesOverride.copies : (d.copies ?? 1))) : 1);
   const mixedItems = ready
     .filter((d) => !d.pinned)
     .flatMap((d) => {
@@ -820,45 +856,57 @@ function renderCards() {
 }
 
 function renderCopies() {
+  const targets = selectedDesigns().filter((d) => !d.pinned);
+  const usable = targets.length > 0;
   const sel = selectedDesign();
-  const usable = !!sel && !sel.pinned && state.fillMode === "single";
-  copiesInput.disabled = !usable;
-  fillStickerBtn.disabled = !usable || !sel?.design;
-  copiesInput.value = String(sel?.copies ?? 1);
-  copiesNote.textContent = !sel
-    ? "Upload an image first."
-    : sel.pinned
-      ? "Studio stickers are placed once."
-      : state.fillMode !== "single"
-        ? "Set Quantity to Single to choose copies."
-        : "";
-  copiesNote.hidden = !copiesNote.textContent;
+  copiesInput.disabled = copiesMinus.disabled = copiesPlus.disabled = !usable;
+  fillStickerBtn.disabled = !usable || targets.some((d) => !d.design);
+  if (document.activeElement !== copiesInput) copiesInput.value = String(sel?.copies ?? 1);
+  let note = "";
+  if (!sel) note = "Upload an image first.";
+  else if (!usable) note = "Studio stickers are placed once.";
+  else {
+    const ids = new Set(targets.map((d) => d.id));
+    const wanted = targets.reduce((n, d) => n + Math.max(1, d.copies ?? 1), 0);
+    const placed = state.lastPlacements.filter((p) => ids.has(p.id)).length;
+    if (placed < wanted) note = `Only ${placed} of ${wanted} fit.`;
+  }
+  copiesNote.textContent = note;
+  copiesNote.hidden = !note;
+}
+
+/** Sets the copies of every selected sticker (Studio ones are placed once). */
+function setCopies(n: number) {
+  const copies = Math.min(500, Math.max(1, Math.floor(n)));
+  for (const d of selectedDesigns()) if (!d.pinned) d.copies = copies;
+  recompute();
 }
 
 /**
- * Sets the selected sticker's copies to the most that fit on the sheet together with everything
- * else (and with backing cards, if on): the most, by trying bigger and bigger counts.
+ * Sets the selected stickers' copies to the most that fit on the sheet together with everything
+ * else (and with backing cards, if on), by trying bigger and bigger counts. With several stickers
+ * selected they all get the same number.
  */
 function fillSheetWithSelected() {
-  const sel = selectedDesign();
-  if (!sel?.design || sel.pinned || state.fillMode !== "single") return;
+  const targets = selectedDesigns().filter((d) => d.design && !d.pinned);
+  if (targets.length === 0) return;
   const sheet = currentSheet();
-  const { w, h } = state.backingCards ? cardSize(sel.design.actualWmm, sel.design.actualHmm, cardOptions()) : { w: sel.design.actualWmm, h: sel.design.actualHmm };
+  const ids = new Set(targets.map((d) => d.id));
+  const boxArea = targets.reduce((n, d) => {
+    const { w, h } = state.backingCards ? cardSize(d.design!.actualWmm, d.design!.actualHmm, cardOptions()) : { w: d.design!.actualWmm, h: d.design!.actualHmm };
+    return n + Math.max(1, w * h);
+  }, 0);
   const usableArea = Math.max(0, sheet.widthMm - 2 * packingMarginMm()) * Math.max(0, sheet.heightMm - 2 * packingMarginMm());
-  let hi = Math.min(300, Math.floor(usableArea / Math.max(1, w * h)) + 2);
-  const others = state.designs.filter((d) => d.design && d.id !== sel.id).reduce((n, d) => n + (d.pinned ? 1 : Math.max(1, d.copies ?? 1)), 0);
-  const fits = (k: number): boolean => {
-    const { placements } = computeSheetItems(sheet, { id: sel.id, copies: k });
-    return placements.length === others + k;
-  };
+  let hi = Math.min(300, Math.floor(usableArea / boxArea) + 2);
+  const others = state.designs.filter((d) => d.design && !ids.has(d.id)).reduce((n, d) => n + (d.pinned ? 1 : Math.max(1, d.copies ?? 1)), 0);
+  const fits = (k: number): boolean => computeSheetItems(sheet, { ids, copies: k }).placements.length === others + k * targets.length;
   let lo = 0; // the most known to fit
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
     if (fits(mid)) lo = mid;
     else hi = mid - 1;
   }
-  sel.copies = Math.max(1, lo);
-  recompute();
+  setCopies(Math.max(1, lo));
 }
 
 // ---- cutting time estimate ----
@@ -945,13 +993,9 @@ function render() {
   colorAdjustNote.textContent = state.colorAdjust ? "(custom)" : "(Paper Type default)";
   colorAdjustResetBtn.disabled = state.colorAdjust === null;
   sheetSelect.value = String(state.sheetIndex);
-  fillModeToggle.querySelectorAll("button").forEach((b) => {
-    b.classList.toggle("active", (b as HTMLButtonElement).dataset.mode === state.fillMode);
-  });
   rotateToggle.checked = state.allowRotation;
   noCutZonesToggle.checked = state.showNoCutZones;
   renderCards();
-  renderCopies();
   regmarksToggle.checked = state.regmarksEnabled;
   renderMarksTip();
   regmarkStyleToggle.querySelectorAll("button").forEach((b) => {
@@ -972,6 +1016,7 @@ function render() {
   const sheet = currentSheet();
   const { placements, items } = computeSheetItems(sheet);
   state.lastPlacements = placements;
+  renderCopies();
   checkRange(placements, sheet);
   lastSheetItems = items;
   renderEstimate(items, sheet);
@@ -1985,13 +2030,6 @@ gapInput.addEventListener("input", () => {
   recompute();
 });
 
-fillModeToggle.addEventListener("click", (e) => {
-  const btn = (e.target as HTMLElement).closest("button[data-mode]") as HTMLButtonElement | null;
-  if (!btn) return;
-  state.fillMode = btn.dataset.mode as FillMode;
-  recompute();
-});
-
 cardsToggle.addEventListener("change", () => {
   state.backingCards = cardsToggle.checked;
   recompute(); // the layout needs more room around each sticker
@@ -2030,12 +2068,14 @@ function setCustomCardSize() {
 }
 cardWidthInput.addEventListener("input", setCustomCardSize);
 cardHeightInput.addEventListener("input", setCustomCardSize);
-copiesInput.addEventListener("input", () => {
-  const n = Math.floor(parseFloat(copiesInput.value));
-  if (!(n >= 1)) return;
-  for (const d of selectedDesigns()) if (!d.pinned) d.copies = Math.min(n, 500);
-  recompute();
+// The typed number is applied on Enter or when the field loses focus, not on every key.
+copiesInput.addEventListener("change", () => {
+  const n = parseFloat(copiesInput.value);
+  if (n >= 1) setCopies(n);
+  else renderCopies();
 });
+copiesMinus.addEventListener("click", () => setCopies((selectedDesign()?.copies ?? 1) - 1));
+copiesPlus.addEventListener("click", () => setCopies((selectedDesign()?.copies ?? 1) + 1));
 fillStickerBtn.addEventListener("click", () => fillSheetWithSelected());
 cardBorderSlider.addEventListener("input", () => {
   state.cardBorderMm = parseFloat(cardBorderSlider.value);
@@ -2257,11 +2297,11 @@ function renderCutter() {
   const { speed: defaultSpeed, pressure: defaultPressure, autoBladeDepth: defaultDepth } = currentPaperType().cutMaterial;
   const mine = isMyPaper(state.paperTypeId);
   const preset = mine ? undefined : loadPresets()[state.paperTypeId];
-  cutterMaterialEl.textContent = `Paper: ${m.name}${mine ? " (one of your papers)" : preset ? " (your saved settings)" : ""}`;
+  cutterMaterialEl.textContent = `Paper: ${currentPaperType().name}${mine ? " (one of your papers)" : preset ? " (your saved settings)" : ""}`;
   forgetPresetBtn.hidden = !preset;
   savePresetBtn.textContent = mine ? "Save changes to this paper" : "Remember for this paper";
   savePresetBtn.title = mine ? "Keep the speed, pressure, blade depth and card settings above in this paper type" : "Remember this speed, pressure and depth whenever you pick this paper type";
-  renamePaperBtn.hidden = deletePaperBtn.hidden = !mine;
+  restorePapersBtn.hidden = Object.keys(paperOverrides.names).length === 0 && paperOverrides.hidden.length === 0;
   savePresetBtn.disabled = newPaperBtn.disabled = renamePaperBtn.disabled = deletePaperBtn.disabled = running;
   if (c.session) {
     // Keeps the last cutter's ranges while disconnected (a Cameo 5 Alpha takes pressure up to 40).
@@ -2287,6 +2327,7 @@ function renderCutter() {
   cutterConnectBtn.textContent = c.session ? "Disconnect" : "Connect…";
   cutterConnectBtn.disabled = !supported || c.connecting || running;
   cutterTestBtn.disabled = !c.session || running;
+  cardTestBtn.disabled = !c.session || running;
   cutterHomeBtn.hidden = !c.session?.model.homeCommand;
   cutterHomeBtn.disabled = !c.session || running;
   rawBlock.hidden = !CUTTER_DEBUG;
@@ -2450,6 +2491,22 @@ function buildCutJob(session: CutterSession, kind: CutKind): CutJob {
   const sheet = currentSheet();
   if (kind === "test") {
     return { label: "test square", paths: testSquarePaths(), ...layoutJob(sheet, session.model, false), material };
+  }
+  if (kind === "testCard") {
+    // One card in the same spot as the test square, cut through with the card settings.
+    const card = { x: 15, y: 15, w: 30, h: 40 };
+    const spec: CardSpec = { sticker: { x: card.x + 4, y: card.y + 4, w: card.w - 8, h: card.h - 8 }, card };
+    return {
+      label: "test card",
+      paths: [],
+      ...layoutJob(sheet, session.model, false),
+      material,
+      throughCut: {
+        paths: buildCardPaths([spec], DEFAULT_CARD_RADIUS_MM, state.cardNotch),
+        material: { ...material, id: "backing-card", name: "Backing card", pressure: state.cardPressure, autoBladeDepth: state.cardDepth },
+        passes: state.cardPasses,
+      },
+    };
   }
   if (kind === "calibration") {
     return { label: "calibration", paths: calibrationPaths(sheet), ...layoutJob(sheet, session.model, state.regmarkStyle), material };
@@ -2680,6 +2737,8 @@ cutterDialogConnectBtn.addEventListener("click", () => {
 cutterDialogDisconnectBtn.addEventListener("click", () => void disconnectCutter());
 
 cutterTestBtn.addEventListener("click", () => void runCutterJob("test"));
+cardTestBtn.addEventListener("click", () => void runCutterJob("testCard"));
+cardRememberBtn.addEventListener("click", () => savePresetBtn.click());
 
 for (const k of COLOR_ADJUST_KEYS) {
   colorSliders[k].addEventListener("input", () => {
@@ -2727,24 +2786,45 @@ newPaperBtn.addEventListener("click", () => {
 });
 renamePaperBtn.addEventListener("click", () => {
   const mine = myPapers.find((p) => p.id === state.paperTypeId);
-  if (!mine) return;
-  const name = window.prompt("New name:", mine.name)?.trim();
+  const name = window.prompt("New name:", currentPaperType().name)?.trim();
   if (!name) return;
-  mine.name = name.slice(0, 40);
-  storeMyPapers();
+  if (mine) {
+    mine.name = name.slice(0, 40);
+    storeMyPapers();
+  } else {
+    paperOverrides.names[state.paperTypeId] = name.slice(0, 40);
+    storePaperOverrides();
+  }
   renderPaperGrid();
   renderCutter();
 });
 deletePaperBtn.addEventListener("click", () => {
-  const mine = myPapers.find((p) => p.id === state.paperTypeId);
-  if (!mine || !window.confirm(`Delete the paper type “${mine.name}”? Your stickers aren't affected.`)) return;
-  myPapers = myPapers.filter((p) => p.id !== mine.id);
-  storeMyPapers();
-  state.paperTypeId = PAPER_TYPES[0].id;
+  const current = currentPaperType();
+  if (allPaperTypes().length <= 1) {
+    window.alert("Keep at least one paper type.");
+    return;
+  }
+  const mine = myPapers.find((p) => p.id === current.id);
+  const msg = mine ? `Delete the paper type “${current.name}”? Your stickers aren't affected.` : `Remove “${current.name}” from the list? Restore originals brings it back.`;
+  if (!window.confirm(msg)) return;
+  if (mine) {
+    myPapers = myPapers.filter((p) => p.id !== mine.id);
+    storeMyPapers();
+  } else {
+    paperOverrides.hidden.push(current.id);
+    storePaperOverrides();
+  }
+  state.paperTypeId = allPaperTypes()[0].id;
   applyPaperPreset();
   state.colorAdjust = null;
   renderPaperGrid();
   recompute();
+});
+restorePapersBtn.addEventListener("click", () => {
+  paperOverrides = { names: {}, hidden: [] };
+  storePaperOverrides();
+  renderPaperGrid();
+  renderCutter();
 });
 forgetPresetBtn.addEventListener("click", () => {
   const all = loadPresets();
@@ -3039,7 +3119,8 @@ function cloneDesign(d: StickerDesign): StickerDesign {
 function applySavedSheet(saved: SavedSheet, refit: boolean) {
   const { settings, sheet, designs } = saved;
   const paperTypeId = allPaperTypes().some((p) => p.id === settings.paperTypeId) ? settings.paperTypeId : state.paperTypeId;
-  Object.assign(state, settings, { paperTypeId, colorAdjust: settings.colorAdjust ? { ...settings.colorAdjust } : null });
+  Object.assign(state, settings, { paperTypeId, colorAdjust: settings.colorAdjust ? { ...settings.colorAdjust } : null, fillMode: "single" });
+  if (state.cardPressure === 25 && state.cardDepth === 7) Object.assign(state, { cardPressure: DEFAULT_CARD_CUT.pressure, cardDepth: DEFAULT_CARD_CUT.depth }); // the first guesses, which were too strong
   state.sheetIndex = sheetIndexFor(sheet.widthMm, sheet.heightMm);
   state.designs = designs.map(cloneDesign);
   state.studio3 = saved.studio3;
@@ -3053,6 +3134,50 @@ function applySavedSheet(saved: SavedSheet, refit: boolean) {
   recompute();
   renderStudio3();
 }
+
+// ---- project file ----
+interface ProjectFile extends Omit<SavedSheet, "studio3"> {
+  app: "CameoCut5";
+  studio3: { fileName: string; bytes: Uint8Array } | null; // the imported Studio file as read; opening parses it again
+  papers: MyPaper[]; // the sheet's paper type if it's one of the user's own, so another computer has it too
+}
+
+async function saveProject() {
+  const { studio3, ...sheet } = captureSheet();
+  const project: ProjectFile = {
+    ...sheet,
+    app: "CameoCut5",
+    studio3: studio3 ? { fileName: studio3.fileName, bytes: studio3.doc.source.bytes } : null,
+    papers: myPapers.filter((p) => p.id === state.paperTypeId),
+  };
+  downloadBlob(await encodeProject(project), `stickers-${new Date().toISOString().slice(0, 10)}${PROJECT_EXTENSION}`);
+}
+
+async function openProject(file: File) {
+  try {
+    const project = (await decodeProject(new Uint8Array(await file.arrayBuffer()))) as ProjectFile | null;
+    if (project?.app !== "CameoCut5" || !isSavedSheet({ ...project, studio3: null })) throw new Error("this isn't a CameoCut5 project");
+    if (state.designs.length > 0 && !window.confirm("Replace the sheet you have now with this project? Undo brings it back.")) return;
+    for (const p of project.papers ?? []) if (!isMyPaper(p.id)) myPapers.push(p);
+    storeMyPapers();
+    renderPaperGrid();
+    const studio3 = project.studio3 ? { doc: parseStudio3(project.studio3.bytes), fileName: project.studio3.fileName } : null;
+    applySavedSheet({ ...project, studio3 }, true);
+  } catch (e) {
+    console.error(e);
+    window.alert(`Couldn't open ${file.name}: ${errorText(e)}`);
+  }
+}
+
+saveProjectBtn.addEventListener("click", () => {
+  saveProject().catch((e) => window.alert(`Couldn't save the project: ${errorText(e)}`));
+});
+openProjectBtn.addEventListener("click", () => projectInput.click());
+projectInput.addEventListener("change", () => {
+  const file = projectInput.files?.[0];
+  projectInput.value = "";
+  if (file) void openProject(file);
+});
 
 // ---- undo / redo ----
 // Every change to the sheet (stickers, their sizes and spots, and the sheet settings) is a step.

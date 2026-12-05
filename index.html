@@ -48,6 +48,7 @@
 
       <input id="fileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.studio3" multiple hidden />
       <input id="studio3Input" type="file" accept=".studio3" hidden />
+      <input id="projectInput" type="file" accept=".cameocut5" hidden />
 
       <main class="layout">
         <section class="preview-panel">
@@ -74,6 +75,15 @@
 
         <aside class="control-panel">
           <div class="control-scroll">
+            <div class="panel-block">
+              <div class="block-title">Project</div>
+              <div class="export-buttons">
+                <button id="saveProjectBtn" class="btn-secondary small">Save project</button>
+                <button id="openProjectBtn" class="btn-secondary small">Open project</button>
+              </div>
+              <div class="hint-text">The whole sheet in one file, for a backup or another computer.</div>
+            </div>
+
             <div class="panel-block">
               <div class="block-title">Silhouette Studio File</div>
               <div class="export-buttons">
@@ -143,10 +153,72 @@
               </div>
               <div class="cutter-buttons">
                 <button id="newPaperBtn" class="btn-secondary small" title="Save the speed, pressure, blade depth and card settings above as a paper type of your own">New paper type…</button>
-                <button id="renamePaperBtn" class="btn-secondary small" hidden>Rename</button>
-                <button id="deletePaperBtn" class="btn-secondary small" hidden>Delete</button>
+                <button id="renamePaperBtn" class="btn-secondary small">Rename</button>
+                <button id="deletePaperBtn" class="btn-secondary small">Delete</button>
+                <button id="restorePapersBtn" class="btn-secondary small" hidden title="Bring back the paper types you deleted and their original names">Restore originals</button>
               </div>
               <div class="hint-text">Set the sliders, then <strong>New paper type…</strong> to keep them as your own.</div>
+            </div>
+            <div class="panel-block" id="cardsBlock">
+              <div class="block-title">Backing cards</div>
+              <label class="checkbox-row">
+                <input id="cardsToggle" type="checkbox" />
+                Cut each sticker out on its own backing card
+              </label>
+              <div class="hint-text">After the kiss cut, a second cut through the backing: one card per sticker. Always cut last.</div>
+              <div id="cardsOptions" hidden>
+                <div class="segmented" id="cardModeToggle">
+                  <button data-card-mode="fit" class="active">Fit to sticker</button>
+                  <button data-card-mode="fixed">Fixed size</button>
+                </div>
+                <div id="cardFitOptions">
+                  <label class="field-label cutter-speed">
+                    Border around the sticker: <span id="cardBorderValue">3</span> mm
+                    <input id="cardBorderSlider" type="range" min="1" max="10" step="0.5" value="3" />
+                  </label>
+                  <label class="checkbox-row">
+                    <input id="cardSquareToggle" type="checkbox" />
+                    Make every card square
+                  </label>
+                </div>
+                <div id="cardFixedOptions" hidden>
+                  <label class="field-label">
+                    Card size
+                    <select id="cardPresetSelect">
+                      <option value="2.5x3.5">2.5 × 3.5 in</option>
+                      <option value="3x4">3 × 4 in</option>
+                      <option value="4x6">4 × 6 in</option>
+                      <option value="custom">Custom…</option>
+                    </select>
+                  </label>
+                  <div class="field-label" id="cardCustomRow" hidden>
+                    <label class="field-inline">Width <input id="cardWidthInput" type="number" min="0.5" max="12" step="0.05" value="2.5" /> in</label>
+                    <label class="field-inline">Height <input id="cardHeightInput" type="number" min="0.5" max="12" step="0.05" value="3.5" /> in</label>
+                  </div>
+                  <div class="hint-text">Sticker centred on its card.</div>
+                </div>
+                <label class="checkbox-row">
+                  <input id="cardNotchToggle" type="checkbox" checked />
+                  Peel notch (semicircle) in one edge
+                </label>
+                <label class="field-label cutter-speed">
+                  Through-cut pressure: <span id="cardPressureValue">12</span>
+                  <input id="cardPressureSlider" type="range" min="1" max="33" step="1" value="12" />
+                </label>
+                <label class="field-label cutter-speed">
+                  Through-cut blade depth: <span id="cardDepthValue">4</span>
+                  <input id="cardDepthSlider" type="range" min="1" max="10" step="1" value="4" />
+                </label>
+                <label class="field-label cutter-speed">
+                  Through-cut passes: <span id="cardPassesValue">2</span>
+                  <input id="cardPassesSlider" type="range" min="1" max="4" step="1" value="2" />
+                </label>
+                <div class="cutter-buttons">
+                  <button id="cardTestBtn" class="btn-secondary small" disabled title="Cuts one card on scrap, like Test cut: no marks, sheet on the mat's top-left corner">Test card cut</button>
+                  <button id="cardRememberBtn" class="btn-secondary small" title="Keep these card settings for this paper type">Remember for this paper</button>
+                </div>
+                <div id="cardsNote" class="hint-text" hidden></div>
+              </div>
             </div>
 
             <div class="panel-block">
@@ -195,18 +267,14 @@
 
             <div class="panel-block">
               <div class="block-title">Quantity</div>
-              <div class="segmented" id="fillModeToggle">
-                <button data-mode="single" class="active">Single</button>
-                <button data-mode="fill">Fill sheet</button>
+              <div id="copiesRow" class="copies-row">
+                <span>Copies</span>
+                <button id="copiesMinus" class="btn-secondary small" aria-label="One fewer">−</button>
+                <input id="copiesInput" type="number" min="1" max="500" step="1" value="1" />
+                <button id="copiesPlus" class="btn-secondary small" aria-label="One more">+</button>
+                <button id="fillStickerBtn" class="btn-secondary small" title="The most copies that fit, backing cards included. With several stickers selected, each gets the same number.">Fill</button>
               </div>
-              <div id="copiesRow" class="field-label" style="margin-top: 10px;">
-                <label class="field-inline">
-                  Copies of this sticker:
-                  <input id="copiesInput" type="number" min="1" max="500" step="1" value="1" />
-                </label>
-                <button id="fillStickerBtn" class="btn-secondary small" style="margin-top: 6px;" title="Adds copies of the selected sticker until no more fit, backing cards included">Fill the sheet with this sticker</button>
-                <div id="copiesNote" class="hint-text" hidden></div>
-              </div>
+              <div id="copiesNote" class="hint-text" hidden></div>
               <div class="field-label" style="margin-top: 10px;">
                 Gap between stickers: <span id="gapValue">4.0</span> mm
                 <input id="gapInput" type="range" min="0" max="20" step="0.5" value="4" />
@@ -235,63 +303,6 @@
               <div class="hint-text">Shades the page edge and marks. Screen only.</div>
             </div>
 
-            <div class="panel-block" id="cardsBlock">
-              <div class="block-title">Backing cards</div>
-              <label class="checkbox-row">
-                <input id="cardsToggle" type="checkbox" />
-                Cut each sticker out on its own backing card
-              </label>
-              <div class="hint-text">After the kiss cut, a second cut through the backing: one card per sticker. Always cut last.</div>
-              <div id="cardsOptions" hidden>
-                <div class="segmented" id="cardModeToggle">
-                  <button data-card-mode="fit" class="active">Fit to sticker</button>
-                  <button data-card-mode="fixed">Fixed size</button>
-                </div>
-                <div id="cardFitOptions">
-                  <label class="field-label cutter-speed">
-                    Border around the sticker: <span id="cardBorderValue">3</span> mm
-                    <input id="cardBorderSlider" type="range" min="1" max="10" step="0.5" value="3" />
-                  </label>
-                  <label class="checkbox-row">
-                    <input id="cardSquareToggle" type="checkbox" />
-                    Make every card square
-                  </label>
-                </div>
-                <div id="cardFixedOptions" hidden>
-                  <label class="field-label">
-                    Card size
-                    <select id="cardPresetSelect">
-                      <option value="2.5x3.5">2.5 × 3.5 in</option>
-                      <option value="3x4">3 × 4 in</option>
-                      <option value="4x6">4 × 6 in</option>
-                      <option value="custom">Custom…</option>
-                    </select>
-                  </label>
-                  <div class="field-label" id="cardCustomRow" hidden>
-                    <label class="field-inline">Width <input id="cardWidthInput" type="number" min="0.5" max="12" step="0.05" value="2.5" /> in</label>
-                    <label class="field-inline">Height <input id="cardHeightInput" type="number" min="0.5" max="12" step="0.05" value="3.5" /> in</label>
-                  </div>
-                  <div class="hint-text">Sticker centred on its card.</div>
-                </div>
-                <label class="checkbox-row">
-                  <input id="cardNotchToggle" type="checkbox" checked />
-                  Peel notch (semicircle) in one edge
-                </label>
-                <label class="field-label cutter-speed">
-                  Through-cut pressure: <span id="cardPressureValue">25</span>
-                  <input id="cardPressureSlider" type="range" min="1" max="33" step="1" value="25" />
-                </label>
-                <label class="field-label cutter-speed">
-                  Through-cut blade depth: <span id="cardDepthValue">7</span>
-                  <input id="cardDepthSlider" type="range" min="1" max="10" step="1" value="7" />
-                </label>
-                <label class="field-label cutter-speed">
-                  Through-cut passes: <span id="cardPassesValue">2</span>
-                  <input id="cardPassesSlider" type="range" min="1" max="4" step="1" value="2" />
-                </label>
-                <div id="cardsNote" class="hint-text" hidden></div>
-              </div>
-            </div>
 
             <div class="panel-block" id="cutterBlock">
               <div class="block-title">Cutter</div>

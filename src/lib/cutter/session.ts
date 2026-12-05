@@ -244,7 +244,7 @@ export class CutterSession {
       // Progress runs across all passes, weighted by how many outlines each has.
       const kissWeight = paths.length;
       const totalWeight = kissWeight + (through ? through.paths.length * throughPasses : 0);
-      if (!resume || resume.stage === "kiss") {
+      if ((!resume || resume.stage === "kiss") && paths.length > 0) {
         await this.protocol.cut(paths, job.frame, {
           onProgress: events.onProgress && ((f) => events.onProgress?.((f * kissWeight) / totalWeight)),
           signal,

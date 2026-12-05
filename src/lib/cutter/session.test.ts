@@ -530,3 +530,15 @@ describe("resuming a cut", () => {
     expect(await draws({}, { stage: "kiss", pass: 0, done: 3 })).toBe(0);
   });
 });
+
+describe("a through-cut only job (the test card)", () => {
+  it("skips the kiss cut and cuts the card in every pass", async () => {
+    const t = new FakeTransport(cameo3Responder());
+    const session = await CutterSession.open(t, cameo3);
+    const card = testSquarePaths(15, 15, 30, 0);
+    await session.run({ ...job(false), paths: [], throughCut: { paths: card, material: { ...STICKER_PAPER, id: "backing-card", pressure: 12, autoBladeDepth: 4 }, passes: 2 } }, {});
+    const draws = t.log.filter((c) => /^D\d/.test(c)).length;
+    expect(draws).toBe(8); // the square's 4 moves, in each of the 2 passes
+    expect(t.log.some((c) => c.startsWith("FX12"))).toBe(true);
+  });
+});

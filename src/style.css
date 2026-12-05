@@ -1151,3 +1151,16 @@ select {
 .resume-box .cutter-buttons {
   margin-top: 8px;
 }
+
+.copies-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.copies-row span {
+  flex: 1;
+}
+.copies-row input {
+  width: 64px;
+  text-align: center;
+}

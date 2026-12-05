@@ -10,6 +10,8 @@ import type { Contour } from "./geometry";
 import type { KeepoutRect } from "./sheet";
 
 export const DEFAULT_CARD_BORDER_MM = 3;
+/** Gentle starting blade settings for the through-cut: raise them on a scrap sheet until the card drops out. */
+export const DEFAULT_CARD_CUT = { pressure: 12, depth: 4, passes: 2 };
 export const DEFAULT_CARD_RADIUS_MM = 3;
 /** Smallest backing left around a sticker on a fixed-size card; a bigger sticker enlarges the card. */
 export const CARD_MIN_BORDER_MM = 2;
