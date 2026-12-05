@@ -164,4 +164,6 @@ These are read in `main.ts` and documented in `docs/cutter-setup.md`:
   outline; when the link drops, `main.ts` keeps a `ResumeInfo` in `localStorage` (`cameocut5.resume`) with the layout
   fingerprint, and Resume cut carries on from that outline with the same blade settings. A changed sheet refuses.
 - **Storage**: use `lsGet`/`lsSet` in `main.ts` (blocked storage must not throw). Autosave is IndexedDB.
+- **Autosave** (`autosave.ts`): debounced 800 ms, one save at a time, re-armed if the sheet changed during a save. It is flushed when the page is hidden or closing, and `beforeunload` asks first while a change isn't kept yet. The top bar shows Saved ✓ / Saving… / Not saved!; a `storage` event warns once if another window saved the same sheet (last to save wins). `autosave.test.ts` covers it.
+- **Reconnect** (`autoReconnect` in `main.ts`): waits for the old session to close before the first try, keeps the screen awake while retrying, and the cutter button reads Reconnecting….
 - The Cameo 5 Alpha is a `cameo4` variant (four-corner marks, higher pressure range).
