@@ -24,8 +24,9 @@ export type CutPhase =
 
 /**
  * How far a cut got: the outlines finished in a stage ("kiss" = the sticker outlines, "cards" = the
- * backing cards, `pass` counting from 0). Kept by the caller so a cut interrupted by a lost
- * connection can carry on from there once the cutter is back.
+ * backing cards). In the cards stage every card is cut `passes` times in a row where it is, so `done`
+ * counts those cuts (card 1 pass 1, card 1 pass 2, card 2 pass 1, …) and `pass` is always 0. Kept by
+ * the caller so a cut interrupted by a lost connection can carry on from there once the cutter is back.
  */
 export interface CutCheckpoint {
   stage: "kiss" | "cards";
@@ -262,19 +263,17 @@ export class CutterSession {
         events.onPhase?.("cuttingCards");
         this.log.note(`through cut: ${cardPaths.length} cards x ${throughPasses} pass(es), material p${m.pressure} s${m.speed} d${m.autoBladeDepth}`);
         if (!job.dryRun) await this.protocol.retune(m);
-        const firstPass = resume?.stage === "cards" ? resume.pass : 0;
-        for (let pass = firstPass; pass < throughPasses; pass++) {
-          const before = kissWeight + pass * cardPaths.length;
-          await this.protocol.cut(cardPaths, job.frame, {
-            onProgress: events.onProgress && ((f) => events.onProgress?.((before + f * cardPaths.length) / totalWeight)),
-            signal,
-            bladeUp: job.dryRun,
-            onPacket: (i, of, first) => this.log.note(`card pass ${pass + 1}/${throughPasses} packet ${i}/${of} starts at ${first}`),
-            onStatus,
-            startAt: resume?.stage === "cards" && pass === firstPass ? resume.done : 0,
-            onOutlineDone: (done) => events.onCheckpoint?.({ stage: "cards", pass, done }),
-          });
-        }
+        // Each card is cut all its passes in a row, then the blade moves on to the next card.
+        const repeated = cardPaths.flatMap((p) => Array.from({ length: throughPasses }, () => p));
+        await this.protocol.cut(repeated, job.frame, {
+          onProgress: events.onProgress && ((f) => events.onProgress?.((kissWeight + f * repeated.length) / totalWeight)),
+          signal,
+          bladeUp: job.dryRun,
+          onPacket: (i, of, first) => this.log.note(`cards packet ${i}/${of} starts at ${first}`),
+          onStatus,
+          startAt: resume?.stage === "cards" ? resume.done : 0,
+          onOutlineDone: (done) => events.onCheckpoint?.({ stage: "cards", pass: 0, done }),
+        });
       }
       events.onPhase?.("finishing");
       await this.protocol.finish();

@@ -476,7 +476,7 @@ describe("abort, log and diagnostics", () => {
 describe("backing cards (through cut)", () => {
   const card = testSquarePaths(40, 40, 30, 0);
 
-  it("cuts the outlines first, then re-sets pressure and depth and cuts the cards, repeated per pass", async () => {
+  it("cuts the outlines first, then re-sets pressure and depth and cuts each card in every pass where it is", async () => {
     const t = new FakeTransport(cameo3Responder());
     const session = await CutterSession.open(t, cameo3);
     t.writes.length = 0;
@@ -493,7 +493,7 @@ describe("backing cards (through cut)", () => {
     // the mat command and the mark scan aren't repeated for the second pass
     expect(t.log.filter((c) => c.startsWith("TB123"))).toHaveLength(1);
     expect(t.log.filter((c) => c.startsWith("TG"))).toHaveLength(1);
-    // two passes of the card square: its 4 draws appear twice after the setup
+    // two passes of the card square, one right after the other: its 4 draws appear twice after the setup
     const afterRetune = t.log.slice(firstCard);
     expect(afterRetune.filter((c) => /^D\d/.test(c)).length).toBeGreaterThanOrEqual(8);
   });
@@ -540,5 +540,25 @@ describe("a through-cut only job (the test card)", () => {
     const draws = t.log.filter((c) => /^D\d/.test(c)).length;
     expect(draws).toBe(8); // the square's 4 moves, in each of the 2 passes
     expect(t.log.some((c) => c.startsWith("FX12"))).toBe(true);
+  });
+});
+
+describe("card passes in place", () => {
+  it("cuts each card all its passes before the next card, and counts every cut", async () => {
+    const t = new FakeTransport(cameo3Responder());
+    const session = await CutterSession.open(t, cameo3);
+    const cards = [...testSquarePaths(20, 20, 10, 0), ...testSquarePaths(60, 20, 10, 0)];
+    const seen: CutCheckpoint[] = [];
+    await session.run({ ...job(false), paths: [], throughCut: { paths: cards, material: { ...STICKER_PAPER, id: "backing-card" }, passes: 2 } }, { onCheckpoint: (c) => seen.push(c) });
+    expect(seen.map((c) => c.done)).toEqual([1, 2, 3, 4]); // card 1 twice, then card 2 twice
+    expect(seen.every((c) => c.stage === "cards" && c.pass === 0)).toBe(true);
+  });
+
+  it("carries on from a card cut that was reached", async () => {
+    const t = new FakeTransport(cameo3Responder());
+    const session = await CutterSession.open(t, cameo3);
+    const cards = [...testSquarePaths(20, 20, 10, 0), ...testSquarePaths(60, 20, 10, 0)];
+    await session.run({ ...job(false), paths: [], throughCut: { paths: cards, material: { ...STICKER_PAPER, id: "backing-card" }, passes: 2 } }, {}, undefined, { stage: "cards", pass: 0, done: 3 });
+    expect(t.log.filter((c) => /^D\d/.test(c)).length).toBe(4); // only the last cut of card 2
   });
 });

@@ -2342,7 +2342,7 @@ function renderCutter() {
     const where =
       pending.cp.stage === "kiss"
         ? `Cut stopped after ${pending.cp.done} of ${pending.kissTotal} outlines.`
-        : `Cut stopped on the backing cards: ${pending.cp.done} of ${pending.cardTotal} done, pass ${pending.cp.pass + 1} of ${pending.cardPasses}.`;
+        : `Cut stopped on the backing cards: ${pending.cp.done} of ${pending.cardTotal * Math.max(1, pending.cardPasses)} card cuts done.`;
     resumeText.textContent = `${where} ${c.session ? "Keep the sheet where it is." : "Connect the cutter to carry on."}`;
     resumeCutBtn.disabled = !c.session || running;
     discardResumeBtn.disabled = running;
