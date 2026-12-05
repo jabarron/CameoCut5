@@ -5,7 +5,7 @@ import { layoutJob, testSquarePaths } from "./job";
 import { STICKER_PAPER } from "./materials";
 import { modelById } from "./models";
 import { CutterCancelledError, RegmarkNotFoundError } from "./protocol";
-import { CutterSession, type CutJob, type CutPhase } from "./session";
+import { CutterSession, type CutCheckpoint, type CutJob, type CutPhase } from "./session";
 
 const cameo3 = modelById("silhouette-cameo3")!;
 const cameo4 = modelById("silhouette-cameo4")!;
@@ -505,5 +505,28 @@ describe("backing cards (through cut)", () => {
     await session.run({ ...job(true), dryRun: true, throughCut: { paths: card, material: { ...STICKER_PAPER, pressure: 25, autoBladeDepth: 7 }, passes: 3 } });
     expect(t.log).not.toContain("FX25,1");
     expect(t.log.some((c) => /^D\d/.test(c))).toBe(false);
+  });
+});
+
+describe("resuming a cut", () => {
+  const three = [...testSquarePaths(40, 40, 10, 0), ...testSquarePaths(60, 40, 10, 0), ...testSquarePaths(80, 40, 10, 0)];
+  const draws = async (events: Parameters<CutterSession["run"]>[1], resumeFrom?: CutCheckpoint) => {
+    const t = new FakeTransport(cameo3Responder());
+    const session = await CutterSession.open(t, cameo3);
+    await session.run({ ...job(false), paths: three }, events, undefined, resumeFrom);
+    return t.log.filter((c) => /^D\d/.test(c)).length;
+  };
+
+  it("reports each finished outline", async () => {
+    const seen: CutCheckpoint[] = [];
+    await draws({ onCheckpoint: (cp) => seen.push(cp) });
+    expect(seen.map((c) => c.done)).toEqual([1, 2, 3]);
+    expect(seen.every((c) => c.stage === "kiss")).toBe(true);
+  });
+
+  it("skips the outlines that were already cut", async () => {
+    const all = await draws({});
+    expect(await draws({}, { stage: "kiss", pass: 0, done: 2 })).toBe(all / 3);
+    expect(await draws({}, { stage: "kiss", pass: 0, done: 3 })).toBe(0);
   });
 });

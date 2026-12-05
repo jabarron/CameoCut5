@@ -22,6 +22,17 @@ export type CutPhase =
   | "finishing"
   | "done";
 
+/**
+ * How far a cut got: the outlines finished in a stage ("kiss" = the sticker outlines, "cards" = the
+ * backing cards, `pass` counting from 0). Kept by the caller so a cut interrupted by a lost
+ * connection can carry on from there once the cutter is back.
+ */
+export interface CutCheckpoint {
+  stage: "kiss" | "cards";
+  pass: number;
+  done: number;
+}
+
 export interface CutJob {
   paths: Contour[]; // sheet millimetres
   frame: CutFrame;
@@ -52,6 +63,8 @@ export interface JobEvents {
   onProgress?: (fraction: number) => void;
   /** Called before each automatic mark-search attempt (1-based), with how much further down it starts. */
   onRegmarkAttempt?: (attempt: number, of: number, extraOffsetMm: number) => void;
+  /** Called each time an outline has been cut all the way through. */
+  onCheckpoint?: (cp: CutCheckpoint) => void;
   /** Called during manual registration; resolve once the tool is over the mark, reject to cancel. */
   onManualRegistration?: (jog: ManualJog) => Promise<void>;
 }
@@ -163,10 +176,16 @@ export class CutterSession {
     return this.busy;
   }
 
-  async run(job: CutJob, events: JobEvents = {}, signal?: AbortSignal): Promise<void> {
+  /**
+   * Runs a job. With `resumeFrom` it repeats the start-up (reset, setup, mark search, which finds the
+   * same spot again as long as the sheet hasn't moved) and carries on after the outlines already cut.
+   */
+  async run(job: CutJob, events: JobEvents = {}, signal?: AbortSignal, resumeFrom?: CutCheckpoint): Promise<void> {
     if (this.busy) throw new Error("The cutter is already running a job");
     this.busy = true;
     this.noteJob(job);
+    const resume = job.dryRun ? undefined : resumeFrom;
+    if (resume) this.log.note(`resuming: ${resume.stage} pass ${resume.pass + 1}, ${resume.done} outlines already cut`);
     try {
       events.onPhase?.("waiting");
       // Note: a Cameo 3 (firmware V1.40) reports "ready" even with no mat loaded, so this can't be
@@ -225,21 +244,26 @@ export class CutterSession {
       // Progress runs across all passes, weighted by how many outlines each has.
       const kissWeight = paths.length;
       const totalWeight = kissWeight + (through ? through.paths.length * throughPasses : 0);
-      await this.protocol.cut(paths, job.frame, {
-        onProgress: events.onProgress && ((f) => events.onProgress?.((f * kissWeight) / totalWeight)),
-        signal,
-        bladeUp: job.dryRun,
-        // Marks where each packet starts, to check whether a mid-job shift lines up with one.
-        onPacket: (i, of, first) => this.log.note(`packet ${i}/${of} starts at ${first}`),
-        onStatus,
-      });
+      if (!resume || resume.stage === "kiss") {
+        await this.protocol.cut(paths, job.frame, {
+          onProgress: events.onProgress && ((f) => events.onProgress?.((f * kissWeight) / totalWeight)),
+          signal,
+          bladeUp: job.dryRun,
+          // Marks where each packet starts, to check whether a mid-job shift lines up with one.
+          onPacket: (i, of, first) => this.log.note(`packet ${i}/${of} starts at ${first}`),
+          onStatus,
+          startAt: resume?.done ?? 0,
+          onOutlineDone: (done) => events.onCheckpoint?.({ stage: "kiss", pass: 0, done }),
+        });
+      }
       if (through) {
         const m = through.material;
         const cardPaths = job.dryRun ? through.paths.map((p) => simplify(p, DRY_RUN_TOLERANCE_MM)) : through.paths;
         events.onPhase?.("cuttingCards");
         this.log.note(`through cut: ${cardPaths.length} cards x ${throughPasses} pass(es), material p${m.pressure} s${m.speed} d${m.autoBladeDepth}`);
         if (!job.dryRun) await this.protocol.retune(m);
-        for (let pass = 0; pass < throughPasses; pass++) {
+        const firstPass = resume?.stage === "cards" ? resume.pass : 0;
+        for (let pass = firstPass; pass < throughPasses; pass++) {
           const before = kissWeight + pass * cardPaths.length;
           await this.protocol.cut(cardPaths, job.frame, {
             onProgress: events.onProgress && ((f) => events.onProgress?.((before + f * cardPaths.length) / totalWeight)),
@@ -247,6 +271,8 @@ export class CutterSession {
             bladeUp: job.dryRun,
             onPacket: (i, of, first) => this.log.note(`card pass ${pass + 1}/${throughPasses} packet ${i}/${of} starts at ${first}`),
             onStatus,
+            startAt: resume?.stage === "cards" && pass === firstPass ? resume.done : 0,
+            onOutlineDone: (done) => events.onCheckpoint?.({ stage: "cards", pass, done }),
           });
         }
       }

@@ -79,7 +79,7 @@
               <div class="export-buttons">
                 <button id="importStudio3Btn" class="btn-secondary small">Import .studio3</button>
               </div>
-              <div class="hint-text">Opens a Silhouette Studio 5 file with every sticker separate: drag one to move it, resize or delete it. Export .studio3 (top bar, or next to Print at the bottom) saves the sheet as a Studio file: those changes, plus any stickers added here.</div>
+              <div class="hint-text">Open a Studio 5 file to move, resize or delete its stickers. Export .studio3 saves the sheet back.</div>
             </div>
 
             <div class="panel-block" id="imageBlock" hidden>
@@ -146,7 +146,7 @@
                 <button id="renamePaperBtn" class="btn-secondary small" hidden>Rename</button>
                 <button id="deletePaperBtn" class="btn-secondary small" hidden>Delete</button>
               </div>
-              <div class="hint-text">Pick a paper type under <strong>Paper Type</strong>, set the sliders, then <strong>New paper type…</strong> to keep them under your own name (they appear in <em>My papers</em>). On a paper type of your own, the first button saves changes to it.</div>
+              <div class="hint-text">Set the sliders, then <strong>New paper type…</strong> to keep them as your own.</div>
             </div>
 
             <div class="panel-block">
@@ -168,7 +168,7 @@
                 <input id="saturationSlider" type="range" min="-100" max="100" step="1" value="0" />
               </label>
               <button id="colorAdjustResetBtn" class="btn-secondary small" type="button" style="margin-top: 6px;">Reset to Paper Type</button>
-              <div class="hint-text">Applied to the artwork in the preview, print and SVG export. Inkjet ink is see-through on holographic and clear stock, so pale colors barely show. Pale tints darkens light colors while leaving dark ones mostly alone; Brightness darkens everything.</div>
+              <div class="hint-text">Pale tints darkens light colors only; Brightness darkens everything.</div>
             </div>
 
             <div class="panel-block">
@@ -190,7 +190,7 @@
                 <input id="sharpCornersToggle" type="checkbox" />
                 Preserve sharp corners
               </label>
-              <div class="hint-text">Best for geometric logos/icons with real right angles. Can look faceted on curvy or text-heavy artwork — leave off for those.</div>
+              <div class="hint-text">For logos with right angles. Leave off for curvy artwork.</div>
             </div>
 
             <div class="panel-block">
@@ -205,7 +205,7 @@
                   <input id="copiesInput" type="number" min="1" max="500" step="1" value="1" />
                 </label>
                 <button id="fillStickerBtn" class="btn-secondary small" style="margin-top: 6px;" title="Adds copies of the selected sticker until no more fit, backing cards included">Fill the sheet with this sticker</button>
-                <div id="copiesNote" class="hint-text">Used when Quantity is Single. Fill only counts copies that fit with their backing card.</div>
+                <div id="copiesNote" class="hint-text" hidden></div>
               </div>
               <div class="field-label" style="margin-top: 10px;">
                 Gap between stickers: <span id="gapValue">4.0</span> mm
@@ -227,12 +227,12 @@
                 <button data-style="standard" class="active">Standard (3-mark)</button>
                 <button data-style="four_corner">Four-corner</button>
               </div>
-              <div class="hint-text">Sheet-only; sticker placement automatically keeps clear of the marks. Standard works on virtually every Silhouette model; four-corner is only for the Cameo Pro MK-II, Cameo 5 Alpha, and Cameo 5 Alpha Plus.</div>
+              <div class="hint-text">Standard works on every model; four-corner only on Cameo Pro MK-II and 5 Alpha.</div>
               <label class="checkbox-row" style="margin-top: 10px;">
                 <input id="noCutZonesToggle" type="checkbox" checked />
                 Show areas stickers can't use
               </label>
-              <div class="hint-text">Shades the page edge and the space around each mark. On screen only; it's never printed or cut.</div>
+              <div class="hint-text">Shades the page edge and marks. Screen only.</div>
             </div>
 
             <div class="panel-block" id="cardsBlock">
@@ -241,7 +241,7 @@
                 <input id="cardsToggle" type="checkbox" />
                 Cut each sticker out on its own backing card
               </label>
-              <div class="hint-text">After the kiss cut around each design, the cutter makes a second cut through the backing: a rounded rectangle around every sticker, so you can sell them one by one. Always cut last.</div>
+              <div class="hint-text">After the kiss cut, a second cut through the backing: one card per sticker. Always cut last.</div>
               <div id="cardsOptions" hidden>
                 <div class="segmented" id="cardModeToggle">
                   <button data-card-mode="fit" class="active">Fit to sticker</button>
@@ -271,7 +271,7 @@
                     <label class="field-inline">Width <input id="cardWidthInput" type="number" min="0.5" max="12" step="0.05" value="2.5" /> in</label>
                     <label class="field-inline">Height <input id="cardHeightInput" type="number" min="0.5" max="12" step="0.05" value="3.5" /> in</label>
                   </div>
-                  <div class="hint-text">Each sticker sits in the middle of its card, and the card turns to match the sticker's shape. A sticker too big for it gets a bigger card (the note below says how many).</div>
+                  <div class="hint-text">Sticker centred on its card.</div>
                 </div>
                 <label class="checkbox-row">
                   <input id="cardNotchToggle" type="checkbox" checked />
@@ -289,13 +289,20 @@
                   Through-cut passes: <span id="cardPassesValue">2</span>
                   <input id="cardPassesSlider" type="range" min="1" max="4" step="1" value="2" />
                 </label>
-                <div id="cardsNote" class="hint-text"></div>
+                <div id="cardsNote" class="hint-text" hidden></div>
               </div>
             </div>
 
             <div class="panel-block" id="cutterBlock">
               <div class="block-title">Cutter</div>
               <div id="cutterStatusRow" class="cutter-status" data-state="off"><span class="status-dot" aria-hidden="true"></span><span id="cutterStatus">Not connected</span></div>
+              <div id="resumeBox" class="resume-box" hidden>
+                <div id="resumeText"></div>
+                <div class="cutter-buttons">
+                  <button id="resumeCutBtn" class="btn-primary small">Resume cut</button>
+                  <button id="discardResumeBtn" class="btn-secondary small">Discard</button>
+                </div>
+              </div>
               <div class="cutter-buttons">
                 <button id="cutterConnectBtn" class="btn-secondary small">Connect…</button>
                 <button id="cutterHomeBtn" class="btn-secondary small" disabled hidden>Home</button>
@@ -307,10 +314,10 @@
                 <button id="calCutBtn" class="btn-secondary small" disabled>Calibration cut</button>
                 <button id="dryRunBtn" class="btn-secondary small" disabled title="Scan the marks, then trace the sheet's outlines with the blade raised">Dry run</button>
               </div>
-              <div class="hint-text"><strong>Load the mat before sending</strong> — the Cameo 3 reports "ready" even with no mat, so the app can't check for you. Silhouette Cameo 3, 4 or 5 Alpha over USB or Bluetooth · AutoBlade. Cuts the sheet as laid out in Sheet Preview. Test cut is a 10&nbsp;mm square on scrap (no marks). To check print-and-cut alignment, print the calibration sheet at 100% and run the calibration cut on it. <strong>Dry run</strong> does everything for the sheet, including the mark scan, but traces the outlines with the blade raised — watch where it goes before cutting.</div>
+              <div class="hint-text"><strong>Load the mat first</strong>: the cutter can't tell if it's missing. Test cut is a 10&nbsp;mm square on scrap. <strong>Dry run</strong> traces the sheet with the blade raised.</div>
               <div id="cutterError" class="hint-text cutter-error" hidden></div>
               <div id="rawBlock" class="raw-block" hidden>
-                <div class="hint-text">Diagnostics — raw commands, one per line (<code>&lt;ESC EOT&gt;</code> and <code>&lt;ESC ENQ&gt;</code> for escapes). Replies show below and in the log.</div>
+                <div class="hint-text">Raw commands, one per line (<code>&lt;ESC EOT&gt;</code>, <code>&lt;ESC ENQ&gt;</code>).</div>
                 <textarea id="rawInput" class="raw-input" rows="4" spellcheck="false" placeholder="TF1,1"></textarea>
                 <div class="cutter-buttons">
                   <button id="rawSendBtn" class="btn-secondary small" disabled>Send commands</button>
@@ -349,12 +356,11 @@
               </div>
               <div id="cutChecklist" class="hint-text marks-tip cut-checklist" hidden>
                 <details>
-                  <summary>Before you cut: 4 quick checks</summary>
+                  <summary>Before you cut</summary>
                   <ul>
-                    <li>Printed at <strong>100% / Actual size</strong>, not "Fit to page", with no extra margins.</li>
-                    <li>The same mark style is set here as when you printed. If you changed it, print again.</li>
-                    <li>Sheet's top-left corner on the mat's top-left grid corner, mat loaded.</li>
-                    <li>Paper type matches the sheet: it sets the blade pressure.</li>
+                    <li>Printed at 100%, same mark style.</li>
+                    <li>Sheet on the mat's top-left corner.</li>
+                    <li>Paper type matches the sheet.</li>
                   </ul>
                 </details>
               </div>

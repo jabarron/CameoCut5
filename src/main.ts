@@ -26,8 +26,9 @@ import { buildCalibrationSVG, calibrationPaths } from "./lib/cutter/calibration"
 import { buildCardPaths, buildCutPaths, CutJobError, layoutJob, testSquarePaths } from "./lib/cutter/job";
 import { provisionalBluetoothModel, type CutterModel } from "./lib/cutter/models";
 import { CutterCancelledError, RegmarkNotFoundError } from "./lib/cutter/protocol";
-import { CutterSession, type CutJob, type CutPhase, type ManualJog } from "./lib/cutter/session";
-import type { LoggingTransport } from "./lib/cutter/transport";
+import { CutterSession, type CutCheckpoint, type CutJob, type CutPhase, type ManualJog } from "./lib/cutter/session";
+import type { CutMaterial } from "./lib/cutter/materials";
+import { TransportClosedError, type LoggingTransport } from "./lib/cutter/transport";
 import { reconnectBleCutter, requestBleCutter, webBluetoothSupported, WebBluetoothTransport } from "./lib/cutter/webBluetoothTransport";
 import { identifyBluetoothModel, reconnectBluetoothCutter, requestBluetoothCutter, webSerialSupported, WebSerialTransport } from "./lib/cutter/webSerialTransport";
 import { reconnectUsbCutter, requestUsbCutter, webUsbSupported, WebUsbTransport } from "./lib/cutter/webUsbTransport";
@@ -52,6 +53,19 @@ interface CutterUiState {
   jog: { jog: ManualJog; resolve: () => void; reject: (e: Error) => void } | null; // manual registration in progress
   jogStepMm: 1 | 5;
   busyOp: boolean; // Home button or raw diagnostics command in progress
+  connectionLost: boolean; // set when the link dropped mid-job (as opposed to the user pressing Abort)
+  resume: ResumeInfo | null; // a cut that stopped part-way and can carry on
+}
+
+/** What's needed to carry on a sheet cut after a lost connection. Kept in the browser, so it survives a reload. */
+interface ResumeInfo {
+  cp: CutCheckpoint;
+  fp: string; // the layout it was cut from: the sheet must not have changed
+  material: CutMaterial;
+  cardMaterial: CutMaterial | null;
+  cardPasses: number;
+  kissTotal: number;
+  cardTotal: number;
 }
 
 interface StickerDesign {
@@ -160,7 +174,7 @@ const state: AppState = {
   lastPlacements: [],
   studio3: null,
   studio3Status: null,
-  cutter: { session: null, connecting: false, job: null, statusText: null, error: null, log: null, manualRetryKind: null, manualRetryDryRun: false, jog: null, jogStepMm: 1, busyOp: false },
+  cutter: { session: null, connecting: false, job: null, statusText: null, error: null, log: null, manualRetryKind: null, manualRetryDryRun: false, jog: null, jogStepMm: 1, busyOp: false, connectionLost: false, resume: null },
 };
 
 // Saves the sheet in the browser shortly after each change (see "autosave" near the end).
@@ -237,6 +251,10 @@ const cardPassesSlider = document.getElementById("cardPassesSlider") as HTMLInpu
 const cardPassesValue = document.getElementById("cardPassesValue") as HTMLSpanElement;
 const savePresetBtn = document.getElementById("savePresetBtn") as HTMLButtonElement;
 const forgetPresetBtn = document.getElementById("forgetPresetBtn") as HTMLButtonElement;
+const resumeBox = document.getElementById("resumeBox") as HTMLDivElement;
+const resumeText = document.getElementById("resumeText") as HTMLDivElement;
+const resumeCutBtn = document.getElementById("resumeCutBtn") as HTMLButtonElement;
+const discardResumeBtn = document.getElementById("discardResumeBtn") as HTMLButtonElement;
 const undoBtn = document.getElementById("undoBtn") as HTMLButtonElement;
 const redoBtn = document.getElementById("redoBtn") as HTMLButtonElement;
 const topPrintBtn = document.getElementById("topPrintBtn") as HTMLButtonElement;
@@ -348,7 +366,7 @@ interface MyPaper {
 
 function loadMyPapers(): MyPaper[] {
   try {
-    const v = JSON.parse(localStorage.getItem(MY_PAPERS_KEY) ?? "[]") as MyPaper[];
+    const v = JSON.parse(lsGet(MY_PAPERS_KEY) ?? "[]") as MyPaper[];
     return Array.isArray(v) ? v.filter((p) => typeof p?.id === "string" && typeof p.name === "string") : [];
   } catch {
     return [];
@@ -424,6 +442,23 @@ function addPaperSwatch(pt: PaperType) {
 }
 renderPaperGrid();
 
+// localStorage can throw (blocked storage); these never do.
+function lsGet(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function lsSet(key: string, value: string | null) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    // not kept: nothing else depends on it
+  }
+}
+
 // ---- helpers ----
 function uid(): string {
   return Math.random().toString(36).slice(2, 10);
@@ -460,7 +495,7 @@ interface PaperPreset {
 
 function loadPresets(): Record<string, PaperPreset> {
   try {
-    return JSON.parse(localStorage.getItem(PRESETS_KEY) ?? "{}") as Record<string, PaperPreset>;
+    return JSON.parse(lsGet(PRESETS_KEY) ?? "{}") as Record<string, PaperPreset>;
   } catch {
     return {};
   }
@@ -780,13 +815,8 @@ function renderCards() {
   cardPassesValue.textContent = String(state.cardPasses);
   const opts = cardOptions();
   const enlarged = state.designs.filter((d) => d.design && cardWasEnlarged(d.design.actualWmm, d.design.actualHmm, opts)).length;
-  const notes = [
-    `Cards are cut last, ${packGapMm().toFixed(1)} mm apart (the Gap setting, at least 1 mm).`,
-    enlarged > 0 ? `${enlarged} sticker${enlarged === 1 ? " is" : "s are"} too big for the fixed size, so ${enlarged === 1 ? "its card is" : "their cards are"} made bigger.` : "",
-    state.cardNotch ? `The peel notch goes on the side with the most backing, and needs about ${state.cardMode === "fit" ? "5 mm of border for a full-size one (less backing gives a smaller notch, none under 2.5 mm)" : "room around the sticker"}. It never touches the kiss cut.` : "",
-    "Try the through-cut values on a scrap sheet first: raise pressure or passes until the card drops out, and lower them if the cutter lifts or drags the mat.",
-  ];
-  cardsNote.textContent = notes.filter(Boolean).join(" ");
+  cardsNote.textContent = enlarged > 0 ? `${enlarged} sticker${enlarged === 1 ? "" : "s"} too big for the fixed size: bigger card.` : "";
+  cardsNote.hidden = enlarged === 0;
 }
 
 function renderCopies() {
@@ -798,10 +828,11 @@ function renderCopies() {
   copiesNote.textContent = !sel
     ? "Upload an image first."
     : sel.pinned
-      ? "A sticker kept at its own spot (from a Studio file) is placed once."
+      ? "Studio stickers are placed once."
       : state.fillMode !== "single"
-        ? "Quantity is set to Fill sheet, which fills the page with every design. Switch to Single to choose copies."
-        : "Fill only counts copies that fit, with their backing card if that's on.";
+        ? "Set Quantity to Single to choose copies."
+        : "";
+  copiesNote.hidden = !copiesNote.textContent;
 }
 
 /**
@@ -835,7 +866,7 @@ const TIME_FACTOR_KEY = "cameocut5.timeFactor";
 let lastSheetItems: SheetItem[] = [];
 
 function timeFactor(): number {
-  const v = parseFloat(localStorage.getItem(TIME_FACTOR_KEY) ?? "");
+  const v = parseFloat(lsGet(TIME_FACTOR_KEY) ?? "");
   return v > 0.2 && v < 5 ? v : 1;
 }
 
@@ -879,7 +910,7 @@ function renderEstimate(items: SheetItem[], sheet: SheetSize) {
   const total = base.fixed + (base.kiss + base.cards) * k;
   const used = rangeCheck.cards.reduce((n, c) => n + (state.backingCards ? c.card : c.sticker).w * (state.backingCards ? c.card : c.sticker).h, 0);
   const pct = Math.round((100 * used) / (sheet.widthMm * sheet.heightMm));
-  const learned = localStorage.getItem(TIME_FACTOR_KEY) !== null;
+  const learned = lsGet(TIME_FACTOR_KEY) !== null;
   cutEstimateEl.textContent =
     `${items.length} sticker${items.length === 1 ? "" : "s"} on this sheet · ${pct}% of the page used · cutting about ${fmtMinutes(total)}` +
     (state.backingCards ? ` (kiss cut ${fmtMinutes(base.kiss * k)}, cards ${fmtMinutes(base.cards * k)})` : "") +
@@ -892,7 +923,7 @@ function learnCutTime(items: SheetItem[], actualSec: number) {
   const work = base.kiss + base.cards;
   if (work <= 0 || actualSec <= base.fixed) return;
   const measured = Math.min(4.9, Math.max(0.25, (actualSec - base.fixed) / work));
-  const prev = localStorage.getItem(TIME_FACTOR_KEY) !== null ? timeFactor() : measured;
+  const prev = lsGet(TIME_FACTOR_KEY) !== null ? timeFactor() : measured;
   try {
     localStorage.setItem(TIME_FACTOR_KEY, String((prev + measured) / 2));
   } catch {
@@ -1665,14 +1696,14 @@ async function importStudio3(file: File): Promise<boolean> {
 
   const shapes = doc.stickers.filter((s) => !s.artwork).length;
   const count = doc.stickers.length - shapes;
-  let text = `Imported ${count} sticker${count === 1 ? "" : "s"}${shapes > 0 ? ` and ${shapes} shape${shapes === 1 ? "" : "s"}` : ""} from ${file.name}.`;
+  let text = `Imported ${count} sticker${count === 1 ? "" : "s"}${shapes > 0 ? ` and ${shapes} shape${shapes === 1 ? "" : "s"}` : ""}.`;
   const nudged = fitPinnedToSheet(currentSheet());
   if (nudged > 0) {
-    text += ` ${nudged} ${nudged === 1 ? "was" : "were"} moved in from the edge or a registration mark so the cutter can reach ${nudged === 1 ? "it" : "them"}.`;
+    text += ` ${nudged} moved clear of the edge or marks.`;
   }
   if (doc.skippedShapes > 0) {
     const n = doc.skippedShapes;
-    text += ` ${n} other object${n === 1 ? " was" : "s were"} left out (rotated or mirrored, or artwork it can't show); Export keeps ${n === 1 ? "it" : "them"} in the file.`;
+    text += ` ${n} object${n === 1 ? "" : "s"} not shown (kept on export).`;
   }
   state.studio3Status = { text, error: false };
   showTab("sheet");
@@ -1747,13 +1778,11 @@ async function exportStudio3() {
     const name = source ? `${source.fileName.replace(/\.studio3$/i, "")}-edited.studio3` : "stickers-sheet.studio3";
     downloadBlob(new Blob([bytes.slice()], { type: "application/octet-stream" }), name);
     const total = placements.length + add.length;
-    let text = `Saved ${name} with ${total} sticker${total === 1 ? "" : "s"}`;
-    if (source && add.length > 0) text += `: ${placements.length} from ${source.fileName} and ${add.length} added here`;
-    text += ".";
+    let text = `Saved ${name} (${total} sticker${total === 1 ? "" : "s"}).`;
     // The file keeps its own page size (Letter for a new one): Studio's media setting can't be written yet.
     const samePage = doc.pageWidthMm !== null && doc.pageHeightMm !== null && Math.abs(doc.pageWidthMm - sheet.widthMm) < 0.5 && Math.abs(doc.pageHeightMm - sheet.heightMm) < 0.5;
-    if (!samePage) text += ` In Silhouette Studio, set Media Size to ${sheet.name} in Page Setup.`;
-    if (!source) text += " Tick Enable Registration Marks in Studio's Print & Cut panel before printing.";
+    if (!samePage) text += ` In Studio, set Media Size to ${sheet.name}.`;
+    if (!source) text += " Enable Registration Marks in Studio.";
     state.studio3Status = { text, error: false };
   } catch (e) {
     console.error(e);
@@ -1781,7 +1810,7 @@ async function handleFiles(files: FileList | File[]) {
     await importStudio3(studio3Files[0]);
     const extra = studio3Files.length - 1;
     if (extra > 0 && state.studio3Status) {
-      state.studio3Status.text += ` Only ${studio3Files[0].name} was opened: ${extra} other .studio3 file${extra === 1 ? " was" : "s were"} skipped.`;
+      state.studio3Status.text += ` Opened ${studio3Files[0].name} only; ${extra} skipped.`;
       renderStudio3();
     }
   }
@@ -2266,6 +2295,17 @@ function renderCutter() {
   dryRunBtn.disabled = !c.session || running || state.designs.length === 0;
   copyLogBtn.disabled = !c.log;
   manualRegBtn.hidden = !c.manualRetryKind || !c.session || running;
+  const pending = resumable();
+  resumeBox.hidden = !pending || !!c.job;
+  if (pending) {
+    const where =
+      pending.cp.stage === "kiss"
+        ? `Cut stopped after ${pending.cp.done} of ${pending.kissTotal} outlines.`
+        : `Cut stopped on the backing cards: ${pending.cp.done} of ${pending.cardTotal} done, pass ${pending.cp.pass + 1} of ${pending.cardPasses}.`;
+    resumeText.textContent = `${where} ${c.session ? "Keep the sheet where it is." : "Connect the cutter to carry on."}`;
+    resumeCutBtn.disabled = !c.session || running;
+    discardResumeBtn.disabled = running;
+  }
 
   jogPad.hidden = !c.jog;
   if (c.jog) {
@@ -2303,7 +2343,7 @@ function sessionLink(session: CutterSession): CutterLink {
 
 // The link picked last time, if this browser still supports it; otherwise whichever one it does.
 function preferredLink(usb: boolean, bluetooth: boolean): CutterLink {
-  const stored = localStorage.getItem(CUTTER_LINK_KEY);
+  const stored = lsGet(CUTTER_LINK_KEY);
   if (stored === "usb" && usb) return "usb";
   if (stored === "bluetooth" && bluetooth) return "bluetooth";
   return usb || !bluetooth ? "usb" : "bluetooth";
@@ -2439,16 +2479,77 @@ function waitForManualRegistration(jog: ManualJog): Promise<void> {
   });
 }
 
-async function runCutterJob(kind: CutKind, registration: "auto" | "manual" = "auto", dryRun = false) {
+// ---- resuming a cut that stopped part-way ----
+const RESUME_KEY = "cameocut5.resume";
+
+/** Identifies the layout a cut was made from: the same sheet gives the same outlines in the same order. */
+function layoutFingerprint(): string {
+  const c = sheetSettings();
+  return JSON.stringify({
+    sheet: currentSheet(),
+    layout: [c.fillMode, c.allowRotation, c.marginMm, c.preserveSharpCorners, c.gapMm, c.backingCards, c.cardBorderMm, c.cardMode, c.cardSquare, c.cardWidthMm, c.cardHeightMm, c.cardNotch, c.regmarksEnabled, c.regmarkStyle, state.sheetMarginMm],
+    designs: state.designs.map((d) => [d.id, d.widthMm, d.heightMm, d.marginMm, d.preserveSharpCorners, d.pinned, d.imported?.traced ?? null, d.copies ?? 1]),
+  });
+}
+
+function setResume(info: ResumeInfo | null) {
+  state.cutter.resume = info;
+  lsSet(RESUME_KEY, info ? JSON.stringify(info) : null);
+}
+
+function loadResume() {
+  try {
+    const v = JSON.parse(lsGet(RESUME_KEY) ?? "null") as ResumeInfo | null;
+    if (v && typeof v.fp === "string" && v.cp && typeof v.cp.done === "number") state.cutter.resume = v;
+  } catch {
+    // unreadable: nothing to resume
+  }
+}
+
+/** A saved cut only carries on for the sheet it was made from. */
+function resumable(): ResumeInfo | null {
+  const r = state.cutter.resume;
+  return r && r.fp === layoutFingerprint() ? r : null;
+}
+
+let wakeLock: WakeLockSentinel | null = null;
+/** Keeps the Chromebook awake while it cuts: a sleeping computer drops the Bluetooth link. */
+async function keepAwake(on: boolean) {
+  try {
+    if (on) wakeLock = (await navigator.wakeLock?.request("screen")) ?? null;
+    else {
+      await wakeLock?.release();
+      wakeLock = null;
+    }
+  } catch {
+    // not available or refused: the cut goes on anyway
+  }
+}
+
+async function runCutterJob(kind: CutKind, registration: "auto" | "manual" = "auto", dryRun = false, resuming = false) {
   const c = state.cutter;
   const session = c.session;
   if (!session || c.job || c.busyOp) return;
   c.error = null;
   c.manualRetryKind = null;
+  c.connectionLost = false;
 
+  const resumeInfo = resuming ? resumable() : null;
+  if (resuming && !resumeInfo) {
+    c.error = "The sheet has changed since that cut, so it can't carry on. Send the whole sheet again.";
+    renderCutter();
+    return;
+  }
   let job: CutJob;
   try {
     job = { ...buildCutJob(session, kind), registration, dryRun };
+    if (resumeInfo) {
+      // The blade settings the cut started with, not whatever the sliders say now.
+      job.material = resumeInfo.material;
+      if (job.throughCut && resumeInfo.cardMaterial) job.throughCut = { ...job.throughCut, material: resumeInfo.cardMaterial, passes: resumeInfo.cardPasses };
+      const sameShape = job.paths.length === resumeInfo.kissTotal && (job.throughCut?.paths.length ?? 0) === resumeInfo.cardTotal;
+      if (!sameShape) throw new CutJobError("The sheet is different from the one that was being cut, so the cut can't carry on. Send the whole sheet again.");
+    }
   } catch (e) {
     c.error = errorText(e);
     renderCutter();
@@ -2458,6 +2559,11 @@ async function runCutterJob(kind: CutKind, registration: "auto" | "manual" = "au
   const controller = new AbortController();
   const startedAt = Date.now();
   c.job = controller;
+  const trackResume = kind === "sheet" && !dryRun;
+  let lastCheckpoint: CutCheckpoint | null = resumeInfo?.cp ?? null;
+  const fingerprint = layoutFingerprint();
+  if (trackResume && !resumeInfo) setResume(null); // a fresh cut replaces an old unfinished one
+  void keepAwake(true);
   let phase: CutPhase = "waiting";
   let progress: number | null = null;
   const cuttingText = (f: number) => `${dryRun ? "Tracing, blade up" : "Cutting"}… ${Math.round(f * 100)}%`;
@@ -2484,19 +2590,51 @@ async function runCutterJob(kind: CutKind, registration: "auto" | "manual" = "au
           c.statusText = n === 1 ? CUT_PHASE_TEXT.regmarks : `Finding registration marks (try ${n} of ${of}, ${offset} mm further down)…`;
           renderCutter();
         },
+        onCheckpoint: (cp) => {
+          lastCheckpoint = cp;
+        },
       },
-      controller.signal
+      controller.signal,
+      resumeInfo?.cp
     );
-    if (kind === "sheet" && !dryRun) learnCutTime(lastSheetItems, (Date.now() - startedAt) / 1000);
+    if (trackResume) {
+      setResume(null);
+      if (!resumeInfo) learnCutTime(lastSheetItems, (Date.now() - startedAt) / 1000); // a resumed cut's time isn't the whole sheet's
+    }
   } catch (e) {
     const cancelledOnCutter = e instanceof CutterCancelledError;
+    const lost = c.connectionLost || e instanceof TransportClosedError;
     // Abort only stops what hasn't been sent: the cutter finishes the outline it's on (sent one per packet).
-    c.statusText = controller.signal.aborted
-      ? "Aborted — the cutter finishes the outline it's cutting, then stops. To stop it at once, switch the cutter off."
-      : cancelledOnCutter
-        ? "Cancelled on the cutter — nothing more was sent"
-        : null;
-    if (!controller.signal.aborted && !cancelledOnCutter) c.error = errorText(e);
+    c.statusText = lost
+      ? null
+      : controller.signal.aborted
+        ? "Aborted — the cutter finishes the outline it's cutting, then stops. To stop it at once, switch the cutter off."
+        : cancelledOnCutter
+          ? "Cancelled on the cutter — nothing more was sent"
+          : null;
+    if (lost) {
+      c.error ??= "Lost the connection to the cutter.";
+      if (c.session === session) {
+        c.session = null; // it's dead: connect again
+        void session.close().catch(() => undefined);
+      }
+    } else if (!controller.signal.aborted && !cancelledOnCutter) c.error = errorText(e);
+    // A cut that stopped because the link dropped (or failed part-way) can carry on once the cutter is back.
+    const interrupted = lost || (!controller.signal.aborted && !cancelledOnCutter);
+    if (trackResume && lastCheckpoint && interrupted) {
+      setResume({
+        cp: lastCheckpoint,
+        fp: fingerprint,
+        material: job.material,
+        cardMaterial: job.throughCut?.material ?? null,
+        cardPasses: job.throughCut?.passes ?? 0,
+        kissTotal: job.paths.length,
+        cardTotal: job.throughCut?.paths.length ?? 0,
+      });
+      c.error = `${c.error ?? ""} Reconnect and tap Resume cut. Don't move the sheet.`.trim();
+    } else if (trackResume && (controller.signal.aborted || cancelledOnCutter) && !lost) {
+      setResume(null);
+    }
     const marksTip = currentPaperType().marksTip;
     if (e instanceof RegmarkNotFoundError && marksTip) c.error += ` ${marksTip.summary} ${marksTip.detail}`;
     if (e instanceof RegmarkNotFoundError && registration === "auto") {
@@ -2506,6 +2644,7 @@ async function runCutterJob(kind: CutKind, registration: "auto" | "manual" = "au
   } finally {
     c.job = null;
     c.jog = null;
+    void keepAwake(false);
     renderCutter();
   }
 }
@@ -2530,7 +2669,7 @@ cutterDialog.addEventListener("click", (e) => {
 cutterLinkToggle.addEventListener("click", (e) => {
   const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-link]");
   if (!btn || btn.disabled) return;
-  localStorage.setItem(CUTTER_LINK_KEY, btn.dataset.link!);
+  lsSet(CUTTER_LINK_KEY, btn.dataset.link!);
   state.cutter.error = null;
   renderCutter();
 });
@@ -2737,6 +2876,12 @@ jogRegisterBtn.addEventListener("click", () => {
 
 jogCancelBtn.addEventListener("click", abortCutterJob);
 
+resumeCutBtn.addEventListener("click", () => void runCutterJob("sheet", "auto", false, true));
+discardResumeBtn.addEventListener("click", () => {
+  setResume(null);
+  renderCutter();
+});
+
 sendToCutterBtn.addEventListener("click", () => {
   if (state.cutter.job) abortCutterJob();
   else void runCutterJob("sheet");
@@ -2746,6 +2891,7 @@ if (webUsbSupported()) {
   navigator.usb.addEventListener("disconnect", (e) => {
     const session = state.cutter.session;
     if (!session || !(session.transport instanceof WebUsbTransport) || session.transport.device !== e.device) return;
+    state.cutter.connectionLost = true;
     abortCutterJob();
     state.cutter.session = null;
     state.cutter.statusText = null;
@@ -2758,6 +2904,7 @@ if (webUsbSupported()) {
 function onBluetoothLost(transport: WebBluetoothTransport) {
   const session = state.cutter.session;
   if (!session || session.transport !== transport) return;
+  state.cutter.connectionLost = true;
   abortCutterJob();
   state.cutter.session = null;
   state.cutter.statusText = null;
@@ -2772,6 +2919,7 @@ if (webSerialSupported()) {
   navigator.serial.addEventListener("disconnect", (e) => {
     const session = state.cutter.session;
     if (!session || !(session.transport instanceof WebSerialTransport) || session.transport.port !== (e.target as SerialPort | null)) return;
+    state.cutter.connectionLost = true;
     abortCutterJob();
     state.cutter.session = null;
     state.cutter.statusText = null;
@@ -3115,7 +3263,7 @@ function setPanelWidth(px: number, save: boolean) {
 }
 
 {
-  const saved = parseFloat(localStorage.getItem(PANEL_WIDTH_KEY) ?? "");
+  const saved = parseFloat(lsGet(PANEL_WIDTH_KEY) ?? "");
   if (saved > 0) setPanelWidth(saved, false);
 }
 
@@ -3156,7 +3304,7 @@ window.addEventListener("resize", () => setPanelWidth(controlPanel.getBoundingCl
 
 function readCollapsed(): string[] {
   try {
-    const v = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]");
+    const v = JSON.parse(lsGet(COLLAPSED_KEY) ?? "[]");
     return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
   } catch {
     return [];
@@ -3223,6 +3371,7 @@ syncTopBar();
 
 // ---- initial render ----
 applyPaperPreset();
+loadResume();
 render();
 void restoreSheet().finally(() => {
   autosaver.enable(autosaveFingerprint());

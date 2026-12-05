@@ -33,6 +33,10 @@ export interface CutProgress {
   onPacket?: (packet: number, of: number, firstCommand: string) => void;
   /** Every status polled while waiting for the cutter to work through what was sent. */
   onStatus?: (status: CutterStatus) => void;
+  /** Skip the first `startAt` outlines (already cut before the connection dropped). Not used by dry runs. */
+  startAt?: number;
+  /** Called after each outline has been cut (its packets all worked through), with how many are now done. */
+  onOutlineDone?: (done: number) => void;
 }
 
 export interface WaitOptions {

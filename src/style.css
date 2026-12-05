@@ -1139,3 +1139,15 @@ select {
 .cut-checklist li + li {
   margin-top: 3px;
 }
+
+/* A cut that stopped part-way (the connection dropped) and can carry on. */
+.resume-box {
+  border: 1px solid var(--accent);
+  border-radius: 9px;
+  padding: 10px;
+  margin: 8px 0;
+  font-size: 13px;
+}
+.resume-box .cutter-buttons {
+  margin-top: 8px;
+}

@@ -409,7 +409,7 @@ export class GraphtecProtocol implements CutterProtocol {
     await this.awaitRegistration();
   }
 
-  async cut(paths: Contour[], frame: CutFrame, { onProgress, signal, bladeUp, onPacket, onStatus }: CutProgress = {}): Promise<void> {
+  async cut(paths: Contour[], frame: CutFrame, { onProgress, signal, bladeUp, onPacket, onStatus, startAt = 0, onOutlineDone }: CutProgress = {}): Promise<void> {
     if (bladeUp) {
       // Dry run: one move at a time, waiting for the carriage to stop before the next. Sent as one
       // packet of back-to-back M moves, a real Cameo 3 traced only the first outline and silently
@@ -427,17 +427,23 @@ export class GraphtecProtocol implements CutterProtocol {
     // One outline per packet (a long one is split further). Abort only stops packets that haven't
     // been sent yet: an ESC EOT doesn't stop a Cameo 3 working through the packet it already has.
     // Sent as one packet, a small sheet couldn't be stopped at all.
-    const chunks = paths.flatMap((path) => {
+    const perOutline = paths.map((path) => {
       const cmds = pathCommands([path], frame, bladeUp);
       return cmds.length > 0 ? chunkFrames(frameCommands(cmds)) : [];
     });
-    for (let i = 0; i < chunks.length; i++) {
-      signal?.throwIfAborted();
-      onPacket?.(i + 1, chunks.length, decoder.decode(chunks[i].subarray(0, chunks[i].indexOf(ETX))));
-      await this.transport.write(chunks[i]);
-      // Don't overrun the cutter's buffer: let it work through each packet before sending the next.
-      await this.waitForReady({ timeoutMs: 120_000, pollMs: 50, signal, onStatus });
-      onProgress?.((i + 1) / chunks.length);
+    const total = perOutline.reduce((n, c) => n + c.length, 0);
+    let sent = perOutline.slice(0, startAt).reduce((n, c) => n + c.length, 0);
+    for (let o = Math.max(0, startAt); o < perOutline.length; o++) {
+      for (const chunk of perOutline[o]) {
+        signal?.throwIfAborted();
+        sent++;
+        onPacket?.(sent, total, decoder.decode(chunk.subarray(0, chunk.indexOf(ETX))));
+        await this.transport.write(chunk);
+        // Don't overrun the cutter's buffer: let it work through each packet before sending the next.
+        await this.waitForReady({ timeoutMs: 120_000, pollMs: 50, signal, onStatus });
+        onProgress?.(sent / total);
+      }
+      onOutlineDone?.(o + 1);
     }
   }
 
