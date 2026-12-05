@@ -1216,3 +1216,15 @@ select {
 .logic-only {
   display: none !important;
 }
+
+/* Whether the sheet in this browser matches the one on screen. */
+.save-status {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  min-width: 64px;
+}
+.save-status[data-state="error"] {
+  color: #dc1414;
+  font-weight: 600;
+}

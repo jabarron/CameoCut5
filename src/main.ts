@@ -17,7 +17,7 @@ import studio3TemplateUrl from "./lib/studio3Template.studio3?url";
 import { printSvg } from "./lib/print";
 import { flattenForPrint } from "./lib/printArtwork";
 import { PAPER_TYPES, type PaperType } from "./lib/paperTypes";
-import { createAutosaver, loadSnapshot, saveSnapshot } from "./lib/autosave";
+import { createAutosaver, loadSnapshot, saveSnapshot, type SaveState } from "./lib/autosave";
 import { getInitialTheme, applyTheme, type Theme } from "./lib/theme";
 import { isSupportedBrowser, showUnsupportedBrowserAlert } from "./lib/browserCheck";
 import { showAlert } from "./lib/alertDialog";
@@ -186,10 +186,43 @@ const state: AppState = {
 
 // Saves the sheet in the browser shortly after each change (see "autosave" near the end).
 let autosaveWarned = false;
-const autosaver = createAutosaver(autosaveFingerprint, saveSheet, 800, () => {
-  if (autosaveWarned) return;
-  autosaveWarned = true;
-  window.alert("This browser can't keep your sheet (storage is full or blocked), so a reload would lose it. Use Save project to keep a copy.");
+const saveStatusEl = document.getElementById("saveStatus") as HTMLElement;
+// Other windows of this app on the same browser share the saved sheet: the last one to save wins.
+const WRITER_KEY = "cameocut5.lastWriter";
+const windowId = Math.random().toString(36).slice(2);
+function showSaveState(state: SaveState) {
+  saveStatusEl.dataset.state = state;
+  saveStatusEl.textContent = state === "saved" ? "Saved ✓" : state === "error" ? "Not saved!" : "Saving…";
+  saveStatusEl.title = state === "saved" ? "The sheet is kept in this browser" : state === "error" ? "The sheet could not be kept: use Save project" : "Wait for ✓ before closing or reloading";
+  if (state === "saved") lsSet(WRITER_KEY, `${windowId}:${Date.now()}`);
+}
+const autosaver = createAutosaver(
+  autosaveFingerprint,
+  saveSheet,
+  800,
+  () => {
+    if (autosaveWarned) return;
+    autosaveWarned = true;
+    window.alert("This browser can't keep your sheet (storage is full or blocked), so a reload would lose it. Use Save project to keep a copy.");
+  },
+  showSaveState
+);
+// Closing or reloading with a change not yet kept would bring back an older sheet: ask first, and start saving at once.
+window.addEventListener("beforeunload", (e) => {
+  if (!autosaver.unsaved()) return;
+  autosaver.flush();
+  e.preventDefault();
+  e.returnValue = "";
+});
+window.addEventListener("pagehide", () => autosaver.flush());
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") autosaver.flush();
+});
+let otherWindowWarned = false;
+window.addEventListener("storage", (e) => {
+  if (e.key !== WRITER_KEY || !e.newValue || e.newValue.startsWith(`${windowId}:`) || otherWindowWarned) return;
+  otherWindowWarned = true;
+  window.alert("CameoCut5 is open in another window or tab, and it just saved its sheet. Only one can keep its sheet: close the other one, or the last to save replaces the other's.");
 });
 
 applyTheme(state.theme);
@@ -2315,7 +2348,7 @@ function renderCutter() {
   cutterPill.dataset.state = dotState;
   cutterPill.dataset.link = link;
   cutterStatusRow.dataset.state = dotState;
-  cutterPillText.textContent = c.connecting ? "Connecting…" : c.session ? c.session.label : "Connect cutter";
+  cutterPillText.textContent = c.connecting ? "Connecting…" : c.session ? c.session.label : c.reconnecting ? "Reconnecting…" : "Connect cutter";
   cutterPill.title = c.session ? `${c.session.label} · ${link === "usb" ? "USB" : "Bluetooth"} — click to manage` : "Connect a cutter";
 
   cutterDialogConnect.hidden = !!c.session;
@@ -3105,9 +3138,25 @@ function stopAutoReconnect() {
   state.cutter.reconnecting = null;
 }
 
-async function autoReconnect(lost: WebBluetoothTransport) {
+async function autoReconnect(lost: WebBluetoothTransport, closing: Promise<void>) {
   const c = state.cutter;
   const run = ++reconnectRun;
+  await closing.catch(() => undefined); // let go of the old link first: closing it later would drop the new one
+  keepAwake(true); // a sleeping computer can't reconnect
+  try {
+    await reconnectLoop(lost, run);
+  } finally {
+    keepAwake(false); // no cut can be running without a session
+    if (run === reconnectRun) {
+      c.reconnecting = null;
+      if (!c.session) c.error = "Couldn't get the cutter back. Switch it on and tap Connect.";
+      renderCutter();
+    }
+  }
+}
+
+async function reconnectLoop(lost: WebBluetoothTransport, run: number) {
+  const c = state.cutter;
   const until = Date.now() + RECONNECT_GIVE_UP_MS;
   const cancelled = () => run !== reconnectRun || !!c.session || c.connecting;
   let tries = 0;
@@ -3124,7 +3173,7 @@ async function autoReconnect(lost: WebBluetoothTransport) {
       const session = await openBleSession(transport);
       if (cancelled() || !session) {
         await session?.close();
-        break;
+        return;
       }
       c.session = session;
       c.reconnecting = null;
@@ -3136,11 +3185,6 @@ async function autoReconnect(lost: WebBluetoothTransport) {
       for (let waited = 0; waited < RECONNECT_EVERY_MS && !cancelled(); waited += 500) await new Promise((r) => setTimeout(r, 500));
     }
   }
-  if (run === reconnectRun) {
-    c.reconnecting = null;
-    if (!c.session) c.error = "Couldn't get the cutter back. Switch it on and tap Connect.";
-    renderCutter();
-  }
 }
 
 function onBluetoothLost(transport: WebBluetoothTransport) {
@@ -3151,9 +3195,9 @@ function onBluetoothLost(transport: WebBluetoothTransport) {
   state.cutter.session = null;
   state.cutter.statusText = null;
   state.cutter.error = "Lost the Bluetooth connection to the cutter (turned off or out of range).";
-  void session.close();
+  const closing = session.close();
   renderCutter();
-  reconnectTask = autoReconnect(transport);
+  reconnectTask = autoReconnect(transport, closing);
 }
 
 if (webSerialSupported()) {
