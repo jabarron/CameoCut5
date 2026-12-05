@@ -14,6 +14,17 @@
       <header class="topbar">
         <div class="brand">Cameo<span>Cut5</span></div>
         <div class="topbar-actions">
+          <button id="undoBtn" class="icon-btn" title="Undo (Ctrl+Z)" aria-label="Undo" disabled>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>
+          </button>
+          <button id="redoBtn" class="icon-btn" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" disabled>
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>
+          </button>
+          <span class="topbar-sep" aria-hidden="true"></span>
+          <button id="topPrintBtn" class="btn-secondary small topbar-action" disabled>Print</button>
+          <button id="topExportBtn" class="btn-secondary small topbar-action topbar-export" disabled>Export .studio3</button>
+          <button id="topSendBtn" class="btn-primary small topbar-action" disabled>Send to Cutter</button>
+          <span class="topbar-sep" aria-hidden="true"></span>
           <button id="cutterPill" class="cutter-pill" data-state="off" title="Cutter connection">
             <span class="status-dot" aria-hidden="true"></span>
             <svg class="link-icon link-icon-bt" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 7 10 10-5 5V2l5 5L7 17"/></svg>
@@ -59,6 +70,8 @@
           <div id="thumbStrip" class="thumb-strip" hidden></div>
         </section>
 
+        <div id="panelResizer" class="panel-resizer" role="separator" aria-orientation="vertical" aria-label="Resize the tools panel" title="Drag to resize the tools panel (double-click to reset)" tabindex="0"></div>
+
         <aside class="control-panel">
           <div class="control-scroll">
             <div class="panel-block">
@@ -66,7 +79,7 @@
               <div class="export-buttons">
                 <button id="importStudio3Btn" class="btn-secondary small">Import .studio3</button>
               </div>
-              <div class="hint-text">Opens a Silhouette Studio 5 file with every sticker separate: drag one to move it, resize or delete it. Export .studio3, next to Print below, saves the sheet as a Studio file: those changes, plus any stickers added here.</div>
+              <div class="hint-text">Opens a Silhouette Studio 5 file with every sticker separate: drag one to move it, resize or delete it. Export .studio3 (top bar, or next to Print at the bottom) saves the sheet as a Studio file: those changes, plus any stickers added here.</div>
             </div>
 
             <div class="panel-block" id="imageBlock" hidden>
@@ -78,6 +91,10 @@
                   <button id="selectAllBtn" class="btn-secondary small" title="Select every sticker, to give them all the same size, margin and corners (⌘A)">Select all</button>
                   <button id="removeImageBtn" class="btn-secondary small">Remove</button>
                 </div>
+              </div>
+              <div class="cutter-buttons" style="margin-top: 8px;">
+                <button id="duplicateBtn" class="btn-secondary small" title="Copy the selected stickers (Ctrl+C, then Ctrl+V)">Duplicate</button>
+                <button id="pasteBtn" class="btn-secondary small" title="Add an image you copied from another page or app (Ctrl+V)">Paste image</button>
               </div>
             </div>
 
@@ -102,6 +119,34 @@
             <div class="panel-block">
               <div class="block-title">Paper Type</div>
               <div id="paperTypeGrid" class="paper-type-grid"></div>
+            </div>
+
+            <div class="panel-block" id="cutSettingsBlock">
+              <div class="block-title">Cut settings</div>
+              <div id="cutterMaterial" class="hint-text cutter-material"></div>
+              <div id="cutEstimate" class="hint-text"></div>
+              <label class="field-label cutter-speed">
+                Speed: <span id="cutSpeedValue">1</span> <span id="cutSpeedDefault" class="cutter-speed-default"></span>
+                <input id="cutSpeedSlider" type="range" min="1" max="10" step="1" value="1" />
+              </label>
+              <label class="field-label cutter-speed">
+                Pressure: <span id="cutPressureValue">1</span> <span id="cutPressureDefault" class="cutter-speed-default"></span>
+                <input id="cutPressureSlider" type="range" min="1" max="33" step="1" value="1" />
+              </label>
+              <label class="field-label cutter-speed">
+                Blade depth: <span id="cutDepthValue">1</span> <span id="cutDepthDefault" class="cutter-speed-default"></span>
+                <input id="cutDepthSlider" type="range" min="1" max="10" step="1" value="1" />
+              </label>
+              <div class="cutter-buttons">
+                <button id="savePresetBtn" class="btn-secondary small" title="Remember this speed, pressure and depth whenever you pick this paper type">Remember for this paper</button>
+                <button id="forgetPresetBtn" class="btn-secondary small" hidden>Forget</button>
+              </div>
+              <div class="cutter-buttons">
+                <button id="newPaperBtn" class="btn-secondary small" title="Save the speed, pressure, blade depth and card settings above as a paper type of your own">New paper type…</button>
+                <button id="renamePaperBtn" class="btn-secondary small" hidden>Rename</button>
+                <button id="deletePaperBtn" class="btn-secondary small" hidden>Delete</button>
+              </div>
+              <div class="hint-text">Pick a paper type under <strong>Paper Type</strong>, set the sliders, then <strong>New paper type…</strong> to keep them under your own name (they appear in <em>My papers</em>). On a paper type of your own, the first button saves changes to it.</div>
             </div>
 
             <div class="panel-block">
@@ -248,34 +293,6 @@
               </div>
             </div>
 
-            <div class="panel-block" id="cutSettingsBlock">
-              <div class="block-title">Cut settings</div>
-              <div id="cutterMaterial" class="hint-text cutter-material"></div>
-              <div id="cutEstimate" class="hint-text"></div>
-              <label class="field-label cutter-speed">
-                Speed: <span id="cutSpeedValue">1</span> <span id="cutSpeedDefault" class="cutter-speed-default"></span>
-                <input id="cutSpeedSlider" type="range" min="1" max="10" step="1" value="1" />
-              </label>
-              <label class="field-label cutter-speed">
-                Pressure: <span id="cutPressureValue">1</span> <span id="cutPressureDefault" class="cutter-speed-default"></span>
-                <input id="cutPressureSlider" type="range" min="1" max="33" step="1" value="1" />
-              </label>
-              <label class="field-label cutter-speed">
-                Blade depth: <span id="cutDepthValue">1</span> <span id="cutDepthDefault" class="cutter-speed-default"></span>
-                <input id="cutDepthSlider" type="range" min="1" max="10" step="1" value="1" />
-              </label>
-              <div class="cutter-buttons">
-                <button id="savePresetBtn" class="btn-secondary small" title="Remember this speed, pressure and depth whenever you pick this paper type">Remember for this paper</button>
-                <button id="forgetPresetBtn" class="btn-secondary small" hidden>Forget</button>
-              </div>
-              <div class="cutter-buttons">
-                <button id="newPaperBtn" class="btn-secondary small" title="Save the speed, pressure, blade depth and card settings above as a paper type of your own">New paper type…</button>
-                <button id="renamePaperBtn" class="btn-secondary small" hidden>Rename</button>
-                <button id="deletePaperBtn" class="btn-secondary small" hidden>Delete</button>
-              </div>
-              <div class="hint-text">Pick a paper type under <strong>Paper Type</strong>, set the sliders, then <strong>New paper type…</strong> to keep them under your own name (they appear in <em>My papers</em>). On a paper type of your own, the first button saves changes to it.</div>
-            </div>
-
             <div class="panel-block" id="cutterBlock">
               <div class="block-title">Cutter</div>
               <div id="cutterStatusRow" class="cutter-status" data-state="off"><span class="status-dot" aria-hidden="true"></span><span id="cutterStatus">Not connected</span></div>
@@ -317,33 +334,33 @@
                 </div>
               </div>
             </div>
-          </div>
 
-          <div class="bottom-bar">
-            <div class="summary" id="summary">Upload an image to begin</div>
-            <label class="checkbox-row">
-              <input id="printCutLinesToggle" type="checkbox" />
-              Print cut lines (the downloaded SVG always has them)
-            </label>
-            <div id="studio3Status" class="hint-text" hidden></div>
-            <div id="marksTip" class="hint-text marks-tip" hidden></div>
-            <div class="export-buttons">
-              <button id="printBtn" class="btn-primary" disabled>Print</button>
-              <button id="exportStudio3Btn" class="btn-secondary" disabled>Export .studio3</button>
+            <div class="bottom-bar">
+              <div class="summary" id="summary">Upload an image to begin</div>
+              <label class="checkbox-row">
+                <input id="printCutLinesToggle" type="checkbox" />
+                Print cut lines (the downloaded SVG always has them)
+              </label>
+              <div id="studio3Status" class="hint-text" hidden></div>
+              <div id="marksTip" class="hint-text marks-tip" hidden></div>
+              <div class="export-buttons">
+                <button id="printBtn" class="btn-primary" disabled>Print</button>
+                <button id="exportStudio3Btn" class="btn-secondary" disabled>Export .studio3</button>
+              </div>
+              <div id="cutChecklist" class="hint-text marks-tip cut-checklist" hidden>
+                <details>
+                  <summary>Before you cut: 4 quick checks</summary>
+                  <ul>
+                    <li>Printed at <strong>100% / Actual size</strong>, not "Fit to page", with no extra margins.</li>
+                    <li>The same mark style is set here as when you printed. If you changed it, print again.</li>
+                    <li>Sheet's top-left corner on the mat's top-left grid corner, mat loaded.</li>
+                    <li>Paper type matches the sheet: it sets the blade pressure.</li>
+                  </ul>
+                </details>
+              </div>
+              <button id="sendToCutterBtn" class="btn-primary" disabled>Send to Cutter</button>
+              <button id="downloadSvgBtn" class="link-btn" disabled>Download SVG</button>
             </div>
-            <div id="cutChecklist" class="hint-text marks-tip cut-checklist" hidden>
-              <details>
-                <summary>Before you cut: 4 quick checks</summary>
-                <ul>
-                  <li>Printed at <strong>100% / Actual size</strong>, not "Fit to page", with no extra margins.</li>
-                  <li>The same mark style is set here as when you printed. If you changed it, print again.</li>
-                  <li>Sheet's top-left corner on the mat's top-left grid corner, mat loaded.</li>
-                  <li>Paper type matches the sheet: it sets the blade pressure.</li>
-                </ul>
-              </details>
-            </div>
-            <button id="sendToCutterBtn" class="btn-primary" disabled>Send to Cutter</button>
-            <button id="downloadSvgBtn" class="link-btn" disabled>Download SVG</button>
           </div>
         </aside>
       </main>

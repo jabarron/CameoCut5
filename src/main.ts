@@ -237,6 +237,15 @@ const cardPassesSlider = document.getElementById("cardPassesSlider") as HTMLInpu
 const cardPassesValue = document.getElementById("cardPassesValue") as HTMLSpanElement;
 const savePresetBtn = document.getElementById("savePresetBtn") as HTMLButtonElement;
 const forgetPresetBtn = document.getElementById("forgetPresetBtn") as HTMLButtonElement;
+const undoBtn = document.getElementById("undoBtn") as HTMLButtonElement;
+const redoBtn = document.getElementById("redoBtn") as HTMLButtonElement;
+const topPrintBtn = document.getElementById("topPrintBtn") as HTMLButtonElement;
+const topExportBtn = document.getElementById("topExportBtn") as HTMLButtonElement;
+const topSendBtn = document.getElementById("topSendBtn") as HTMLButtonElement;
+const duplicateBtn = document.getElementById("duplicateBtn") as HTMLButtonElement;
+const pasteBtn = document.getElementById("pasteBtn") as HTMLButtonElement;
+const controlPanel = document.querySelector(".control-panel") as HTMLElement;
+const panelResizer = document.getElementById("panelResizer") as HTMLDivElement;
 const newPaperBtn = document.getElementById("newPaperBtn") as HTMLButtonElement;
 const renamePaperBtn = document.getElementById("renamePaperBtn") as HTMLButtonElement;
 const deletePaperBtn = document.getElementById("deletePaperBtn") as HTMLButtonElement;
@@ -893,6 +902,7 @@ function learnCutTime(items: SheetItem[], actualSec: number) {
 
 function render() {
   autosaver.schedule(); // every change ends in a render; the saver skips it when nothing it keeps changed
+  historyNote();
   // paper/sheet/margin/gap/fillMode control mirrors
   syncSelectionControls();
   gapValue.textContent = state.gapMm.toFixed(1);
@@ -2818,11 +2828,11 @@ function sheetSettings(): SheetSettings {
 }
 
 /** Everything the saved sheet holds except the artwork itself, which only changes with the sticker ids. */
-function autosaveFingerprint(): string {
+function autosaveFingerprint(includeSelection = true): string {
   return JSON.stringify({
     settings: sheetSettings(),
     sheet: currentSheet(),
-    selected: state.selectedDesignId,
+    selected: includeSelection ? state.selectedDesignId : null,
     studio3: state.studio3?.fileName ?? null,
     designs: state.designs.map((d) => [d.id, d.widthMm, d.heightMm, d.aspectLocked, d.driveBy, d.marginMm, d.preserveSharpCorners, d.pinned, d.imported?.traced ?? null, d.copies ?? 1]),
   });
@@ -2862,20 +2872,7 @@ async function restoreSheet(): Promise<void> {
   }
   if (!isSavedSheet(saved) || state.designs.length > 0) return; // don't replace anything added meanwhile
   try {
-    const { settings, sheet, designs } = saved;
-    const paperTypeId = allPaperTypes().some((p) => p.id === settings.paperTypeId) ? settings.paperTypeId : state.paperTypeId;
-    Object.assign(state, settings, { paperTypeId });
-    state.sheetIndex = sheetIndexFor(sheet.widthMm, sheet.heightMm);
-    state.designs = designs;
-    state.studio3 = saved.studio3;
-    selectOnly(designs.some((d) => d.id === saved.selectedDesignId) ? saved.selectedDesignId : (designs.at(-1)?.id ?? null));
-    // Controls that render() doesn't set from the state.
-    paperTypeGrid.querySelectorAll<HTMLElement>(".paper-swatch").forEach((el) => el.classList.toggle("active", el.dataset.paperId === state.paperTypeId));
-    gapInput.value = String(state.gapMm);
-    printCutLinesToggle.checked = state.printCutLines;
-    state.needsRefit = true;
-    recompute();
-    renderStudio3();
+    applySavedSheet(saved, true);
   } catch (e) {
     // A saved sheet this version can't use: start empty rather than half-restored.
     console.warn("CameoCut5: couldn't restore the saved sheet", e);
@@ -2886,8 +2883,349 @@ async function restoreSheet(): Promise<void> {
   }
 }
 
+function cloneDesign(d: StickerDesign): StickerDesign {
+  return { ...d, design: null, pinned: d.pinned ? { ...d.pinned } : null, imported: d.imported ? { ...d.imported } : null };
+}
+
+/** Puts a saved sheet on screen (the same code restores the autosave and steps through Undo/Redo). */
+function applySavedSheet(saved: SavedSheet, refit: boolean) {
+  const { settings, sheet, designs } = saved;
+  const paperTypeId = allPaperTypes().some((p) => p.id === settings.paperTypeId) ? settings.paperTypeId : state.paperTypeId;
+  Object.assign(state, settings, { paperTypeId, colorAdjust: settings.colorAdjust ? { ...settings.colorAdjust } : null });
+  state.sheetIndex = sheetIndexFor(sheet.widthMm, sheet.heightMm);
+  state.designs = designs.map(cloneDesign);
+  state.studio3 = saved.studio3;
+  selectOnly(designs.some((d) => d.id === saved.selectedDesignId) ? saved.selectedDesignId : (designs.at(-1)?.id ?? null));
+  // Controls that render() doesn't set from the state.
+  paperTypeGrid.querySelectorAll<HTMLElement>(".paper-swatch").forEach((el) => el.classList.toggle("active", el.dataset.paperId === state.paperTypeId));
+  gapInput.value = String(state.gapMm);
+  printCutLinesToggle.checked = state.printCutLines;
+  cardCustomChosen = false;
+  state.needsRefit = refit;
+  recompute();
+  renderStudio3();
+}
+
+// ---- undo / redo ----
+// Every change to the sheet (stickers, their sizes and spots, and the sheet settings) is a step.
+// Changes that come close together, like a drag or a slider, count as one. Selecting isn't a step.
+const HISTORY_LIMIT = 60;
+const undoHistory = {
+  undo: [] as SavedSheet[],
+  redo: [] as SavedSheet[],
+  current: null as SavedSheet | null,
+  fp: "",
+  timer: null as ReturnType<typeof setTimeout> | null,
+};
+
+function captureSheet(): SavedSheet {
+  return {
+    v: 1,
+    settings: { ...sheetSettings(), colorAdjust: state.colorAdjust ? { ...state.colorAdjust } : null },
+    sheet: { ...currentSheet() },
+    designs: state.designs.map(cloneDesign),
+    selectedDesignId: state.selectedDesignId,
+    studio3: state.studio3,
+  };
+}
+
+function renderHistoryButtons() {
+  undoBtn.disabled = undoHistory.undo.length === 0 && undoHistory.timer === null;
+  redoBtn.disabled = undoHistory.redo.length === 0;
+}
+
+function historyStart() {
+  undoHistory.current = captureSheet();
+  undoHistory.fp = autosaveFingerprint(false);
+  renderHistoryButtons();
+}
+
+/** Called after every render: if the sheet changed, a step is recorded once things settle. */
+function historyNote() {
+  if (undoHistory.current === null) return;
+  if (autosaveFingerprint(false) === undoHistory.fp && undoHistory.timer === null) return;
+  if (undoHistory.timer) clearTimeout(undoHistory.timer);
+  undoHistory.timer = setTimeout(historyCommit, 450);
+  renderHistoryButtons();
+}
+
+function historyCommit() {
+  if (undoHistory.timer) clearTimeout(undoHistory.timer);
+  undoHistory.timer = null;
+  if (undoHistory.current === null) return;
+  const fp = autosaveFingerprint(false);
+  if (fp !== undoHistory.fp) {
+    undoHistory.undo.push(undoHistory.current);
+    if (undoHistory.undo.length > HISTORY_LIMIT) undoHistory.undo.shift();
+    undoHistory.redo = [];
+    undoHistory.current = captureSheet();
+    undoHistory.fp = fp;
+  }
+  renderHistoryButtons();
+}
+
+function historyStep(direction: "undo" | "redo") {
+  if (state.cutter.job) return; // not while a cut is running
+  historyCommit(); // a change made a moment ago becomes a step first
+  const from = direction === "undo" ? undoHistory.undo : undoHistory.redo;
+  const to = direction === "undo" ? undoHistory.redo : undoHistory.undo;
+  const target = from.pop();
+  if (!target || !undoHistory.current) {
+    renderHistoryButtons();
+    return;
+  }
+  to.push(undoHistory.current);
+  applySavedSheet(target, false);
+  undoHistory.current = captureSheet();
+  undoHistory.fp = autosaveFingerprint(false);
+  renderHistoryButtons();
+}
+
+undoBtn.addEventListener("click", () => historyStep("undo"));
+redoBtn.addEventListener("click", () => historyStep("redo"));
+
+/** True when typing in this element would use its own Ctrl+Z, Ctrl+C or Ctrl+V. */
+function isTextEntry(t: EventTarget | null): boolean {
+  const el = t as HTMLElement | null;
+  if (!el) return false;
+  if (el.tagName === "TEXTAREA" || el.isContentEditable) return true;
+  if (el.tagName !== "INPUT") return false;
+  return !["range", "checkbox", "radio", "button", "submit", "color", "file"].includes((el as HTMLInputElement).type);
+}
+
+window.addEventListener("keydown", (e) => {
+  if (!(e.metaKey || e.ctrlKey) || e.altKey || isTextEntry(e.target)) return;
+  const k = e.key.toLowerCase();
+  if (k === "z") {
+    e.preventDefault();
+    historyStep(e.shiftKey ? "redo" : "undo");
+  } else if (k === "y") {
+    e.preventDefault();
+    historyStep("redo");
+  }
+});
+
+// ---- copy, paste and duplicate ----
+// Ctrl+C on a sticker and Ctrl+V duplicates it; Ctrl+V with an image on the clipboard (copied from a
+// web page or another app) adds it as a new sticker.
+const STICKER_CLIP_MARK = "cameocut5:stickers";
+let copiedStickerIds: string[] = [];
+
+/** Adds a copy of each sticker, as an ordinary sticker traced from its artwork (not tied to a Studio file's record). */
+function duplicateStickers(ids: string[]) {
+  const copies: StickerDesign[] = [];
+  let skipped = 0;
+  for (const id of ids) {
+    const d = state.designs.find((x) => x.id === id);
+    if (!d) continue;
+    const c: StickerDesign = { ...cloneDesign(d), id: uid(), pinned: null };
+    if (c.imported) {
+      startTracing(c);
+      if (!c.imported.traced) {
+        skipped++; // a Studio sticker whose artwork can't be traced can't stand alone
+        continue;
+      }
+      c.imported = null;
+    }
+    copies.push(c);
+  }
+  if (copies.length > 0) {
+    state.designs.push(...copies);
+    selectOnly(copies[0].id);
+    state.alsoSelectedIds = copies.slice(1).map((c) => c.id);
+    recompute();
+  }
+  if (skipped > 0) window.alert(`${skipped} sticker${skipped === 1 ? "" : "s"} from the Studio file can't be copied: ${skipped === 1 ? "its" : "their"} artwork has no outline to trace.`);
+}
+
+function pastedImageFile(f: File, n: number): File {
+  const ext = (f.type.split("/")[1] ?? "png").replace("svg+xml", "svg");
+  const generic = !f.name || /^image\.\w+$/i.test(f.name);
+  return generic ? new File([f], `Pasted image${n > 1 ? ` ${n}` : ""}.${ext}`, { type: f.type }) : f;
+}
+
+/** Adds what's on a paste (image files, SVG text or this app's own copied stickers); false when there was nothing to add. */
+function addFromClipboardData(files: File[], text: string): boolean {
+  const images = files.filter((f) => f.type.startsWith("image/"));
+  if (images.length > 0) {
+    void handleFiles(images.map((f, i) => pastedImageFile(f, i + 1)));
+    return true;
+  }
+  if (text.startsWith(STICKER_CLIP_MARK) && copiedStickerIds.length > 0) {
+    duplicateStickers(copiedStickerIds);
+    return true;
+  }
+  const t = text.trim();
+  if (/^(<\?xml[^>]*>\s*)?<svg[\s>]/i.test(t)) {
+    void handleFiles([new File([t], "Pasted image.svg", { type: "image/svg+xml" })]);
+    return true;
+  }
+  return false;
+}
+
+document.addEventListener("copy", (e) => {
+  if (isTextEntry(e.target) || (window.getSelection()?.toString() ?? "") !== "") return;
+  const ids = selectedDesigns().map((d) => d.id);
+  if (ids.length === 0) return;
+  copiedStickerIds = ids;
+  e.clipboardData?.setData("text/plain", STICKER_CLIP_MARK);
+  e.preventDefault();
+});
+
+document.addEventListener("paste", (e) => {
+  if (isTextEntry(e.target) || !e.clipboardData) return;
+  if (addFromClipboardData(Array.from(e.clipboardData.files), e.clipboardData.getData("text/plain"))) e.preventDefault();
+});
+
+duplicateBtn.addEventListener("click", () => duplicateStickers(selectedDesigns().map((d) => d.id)));
+
+pasteBtn.addEventListener("click", async () => {
+  try {
+    const files: File[] = [];
+    for (const item of await navigator.clipboard.read()) {
+      const type = item.types.find((t) => t.startsWith("image/"));
+      if (type) files.push(new File([await item.getType(type)], "", { type }));
+    }
+    const text = files.length === 0 ? await navigator.clipboard.readText().catch(() => "") : "";
+    if (!addFromClipboardData(files, text)) window.alert("There's no image on the clipboard. Copy an image (or a sticker here with Ctrl+C), then try again.");
+  } catch {
+    window.alert("The browser didn't allow reading the clipboard. Press Ctrl+V on the page instead.");
+  }
+});
+
+// ---- tools panel: width, folding menus, and the top-bar copies of the main buttons ----
+const PANEL_WIDTH_KEY = "cameocut5.panelWidth";
+const COLLAPSED_KEY = "cameocut5.collapsedMenus";
+const PANEL_MIN_PX = 260;
+
+function panelMaxPx(): number {
+  return Math.max(PANEL_MIN_PX, Math.min(760, window.innerWidth * 0.6));
+}
+
+function setPanelWidth(px: number, save: boolean) {
+  const w = Math.round(clamp(px, PANEL_MIN_PX, panelMaxPx()));
+  controlPanel.style.width = `${w}px`;
+  if (save) {
+    try {
+      localStorage.setItem(PANEL_WIDTH_KEY, String(w));
+    } catch {
+      // the width just won't be remembered
+    }
+  }
+}
+
+{
+  const saved = parseFloat(localStorage.getItem(PANEL_WIDTH_KEY) ?? "");
+  if (saved > 0) setPanelWidth(saved, false);
+}
+
+panelResizer.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  panelResizer.setPointerCapture(e.pointerId);
+  panelResizer.classList.add("dragging");
+  document.body.classList.add("resizing-panel");
+});
+panelResizer.addEventListener("pointermove", (e) => {
+  if (!panelResizer.hasPointerCapture(e.pointerId)) return;
+  setPanelWidth(window.innerWidth - e.clientX, false); // the panel is on the right
+});
+function endPanelDrag(e: PointerEvent) {
+  if (!panelResizer.hasPointerCapture(e.pointerId)) return;
+  panelResizer.releasePointerCapture(e.pointerId);
+  panelResizer.classList.remove("dragging");
+  document.body.classList.remove("resizing-panel");
+  setPanelWidth(controlPanel.getBoundingClientRect().width, true);
+  state.needsRefit = true; // fit the sheet to the room that's left
+  render();
+}
+panelResizer.addEventListener("pointerup", endPanelDrag);
+panelResizer.addEventListener("pointercancel", endPanelDrag);
+panelResizer.addEventListener("dblclick", () => {
+  setPanelWidth(320, true);
+  state.needsRefit = true;
+  render();
+});
+panelResizer.addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  e.preventDefault();
+  setPanelWidth(controlPanel.getBoundingClientRect().width + (e.key === "ArrowLeft" ? 20 : -20), true);
+  state.needsRefit = true;
+  render();
+});
+window.addEventListener("resize", () => setPanelWidth(controlPanel.getBoundingClientRect().width, false));
+
+function readCollapsed(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]");
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+document.querySelectorAll<HTMLElement>(".control-scroll > .panel-block").forEach((block) => {
+  const title = block.querySelector<HTMLElement>(":scope > .block-title");
+  if (!title) return;
+  const key = (title.firstChild?.textContent ?? "").trim();
+  if (!key) return;
+  const chevron = document.createElement("span");
+  chevron.className = "chevron";
+  chevron.setAttribute("aria-hidden", "true");
+  chevron.textContent = "▾";
+  title.prepend(chevron);
+  title.classList.add("collapsible");
+  title.tabIndex = 0;
+  title.setAttribute("role", "button");
+  const apply = (collapsed: boolean) => {
+    block.classList.toggle("collapsed", collapsed);
+    title.setAttribute("aria-expanded", String(!collapsed));
+  };
+  apply(readCollapsed().includes(key));
+  const toggle = () => {
+    const now = !block.classList.contains("collapsed");
+    apply(now);
+    const rest = readCollapsed().filter((k) => k !== key);
+    try {
+      localStorage.setItem(COLLAPSED_KEY, JSON.stringify(now ? [...rest, key] : rest));
+    } catch {
+      // the folded state just won't be remembered
+    }
+  };
+  title.addEventListener("click", toggle);
+  title.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      toggle();
+    }
+  });
+});
+
+// The top bar's Print / Export / Send buttons press the real ones and copy their state and label.
+function syncTopBar() {
+  topPrintBtn.disabled = printBtn.disabled;
+  topPrintBtn.textContent = printBtn.textContent;
+  topExportBtn.disabled = exportStudio3Btn.disabled;
+  topExportBtn.title = exportStudio3Btn.title;
+  topExportBtn.textContent = exportStudio3Btn.textContent;
+  topSendBtn.disabled = sendToCutterBtn.disabled;
+  topSendBtn.title = sendToCutterBtn.title;
+  topSendBtn.textContent = sendToCutterBtn.textContent;
+  topSendBtn.classList.toggle("btn-abort", sendToCutterBtn.classList.contains("btn-abort"));
+}
+topPrintBtn.addEventListener("click", () => printBtn.click());
+topExportBtn.addEventListener("click", () => exportStudio3Btn.click());
+topSendBtn.addEventListener("click", () => sendToCutterBtn.click());
+{
+  const watch = new MutationObserver(syncTopBar);
+  for (const b of [printBtn, exportStudio3Btn, sendToCutterBtn]) watch.observe(b, { attributes: true, childList: true, characterData: true, subtree: true });
+}
+syncTopBar();
+
 // ---- initial render ----
 applyPaperPreset();
 render();
-void restoreSheet().finally(() => autosaver.enable(autosaveFingerprint()));
+void restoreSheet().finally(() => {
+  autosaver.enable(autosaveFingerprint());
+  historyStart(); // the restored sheet is where Undo stops
+});
 if (!isSupportedBrowser()) showUnsupportedBrowserAlert();

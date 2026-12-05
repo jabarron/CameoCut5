@@ -125,6 +125,33 @@ html, body {
 .icon-btn:hover {
   border-color: var(--accent);
 }
+.icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.icon-btn:disabled:hover {
+  border-color: var(--border);
+}
+.topbar-sep {
+  width: 1px;
+  height: 22px;
+  background: var(--border);
+  margin: 0 4px;
+}
+.topbar-action {
+  white-space: nowrap;
+}
+@media (max-width: 1100px) {
+  .topbar-export {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .topbar-action,
+  .topbar-sep {
+    display: none;
+  }
+}
 
 .tabs {
   display: flex;
@@ -376,13 +403,59 @@ html, body {
 }
 
 .control-panel {
-  width: 320px;
+  width: 320px; /* the user can drag it wider or narrower: see the panel resizer */
   flex-shrink: 0;
-  border-left: 1px solid var(--border);
   background: var(--bg);
   display: flex;
   flex-direction: column;
   min-height: 0;
+}
+
+.panel-resizer {
+  flex-shrink: 0;
+  width: 7px;
+  cursor: col-resize;
+  border-left: 1px solid var(--border);
+  touch-action: none;
+}
+.panel-resizer:hover,
+.panel-resizer.dragging,
+.panel-resizer:focus-visible {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+  outline: none;
+}
+body.resizing-panel {
+  cursor: col-resize;
+  user-select: none;
+}
+
+/* Tool menus fold up when their title is clicked. */
+.block-title.collapsible {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+.block-title.collapsible:hover {
+  color: var(--text);
+}
+.block-title .chevron {
+  font-size: 10px;
+  transition: transform 0.15s;
+}
+.panel-block.collapsed > .block-title .chevron {
+  transform: rotate(-90deg);
+}
+.panel-block.collapsed > :not(.block-title) {
+  display: none;
+}
+.panel-block.collapsed {
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+}
+.panel-block.collapsed > .block-title {
+  margin-bottom: 0;
 }
 
 .control-scroll {
@@ -639,8 +712,7 @@ select {
 }
 
 .bottom-bar {
-  border-top: 1px solid var(--border);
-  padding: 14px 20px;
+  padding: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
