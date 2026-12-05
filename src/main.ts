@@ -7,7 +7,7 @@ import { SHEET_SIZES, nudgeIntoArea, packMixedSheet, stickerKeepout, type Keepou
 import { buildSingleStickerSVG, buildSheetSVG, type RenderOptions, type SheetItem } from "./lib/svgBuilder";
 import { bakeColorAdjust, COLOR_ADJUST_KEYS, isNoColorAdjust, NO_COLOR_ADJUST, type ColorAdjust } from "./lib/colorAdjust";
 import { getRegmarkKeepoutRects, REGMARK_ORIGIN_MM } from "./lib/regmarks";
-import { cardContour, cardSize, cardSpec, cardWasEnlarged, cardsOverlaySVG, DEFAULT_CARD_BORDER_MM, DEFAULT_CARD_CUT, DEFAULT_CARD_RADIUS_MM, DEFAULT_FIXED_CARD_MM, type CardMode, type CardOptions, type CardSpec } from "./lib/backingCards";
+import { cardContour, cardSize, cardWasEnlarged, cardsOverlaySVG, DEFAULT_CARD_BORDER_MM, DEFAULT_CARD_CUT, DEFAULT_CARD_RADIUS_MM, DEFAULT_FIXED_CARD_MM, type CardMode, type CardOptions, type CardSpec } from "./lib/backingCards";
 import { findRangeProblems, noCutZonesSVG, rangeProblemsSVG, rangeProblemsText, withNoCutZones, type RangeProblem } from "./lib/noCutZones";
 import { downloadBlob, downloadSvgString } from "./lib/download";
 import { decodeProject, encodeProject, PROJECT_EXTENSION } from "./lib/projectFile";
@@ -50,6 +50,7 @@ interface CutterUiState {
   error: string | null;
   log: LoggingTransport | null; // kept after disconnecting so it can still be copied
   manualRetryKind: CutKind | null; // set when the mark search failed, to offer manual registration
+  manualRetryResuming: boolean; // ...and whether that search was for a resumed cut, which the manual try must carry on, not restart
   manualRetryDryRun: boolean; // whether that failed job was a dry run
   jog: { jog: ManualJog; resolve: () => void; reject: (e: Error) => void } | null; // manual registration in progress
   jogStepMm: 1 | 5;
@@ -66,8 +67,10 @@ interface ResumeInfo {
   material: CutMaterial;
   cardMaterial: CutMaterial | null;
   cardPasses: number;
-  kissTotal: number;
+  kissTotal: number; // sticker outlines on the sheet
+  kissPasses: number;
   cardTotal: number;
+  at: number; // when the cut stopped (ms): an old one is forgotten
 }
 
 interface StickerDesign {
@@ -107,6 +110,7 @@ interface AppState {
   cutSpeed: number | null; // cutter speed chosen with the slider; null = the paper type's default
   cutPressure: number | null; // blade pressure chosen with the slider; null = the paper type's default
   cutDepth: number | null; // AutoBlade depth chosen with the slider; null = the paper type's default
+  cutPasses: number; // how many times each sticker outline is cut, one pass right after the other
   backingCards: boolean; // second, through-the-backing cut: a rounded rectangle around every sticker
   cardBorderMm: number;
   cardMode: CardMode; // "fit": each card fits its sticker; "fixed": every card is the same size
@@ -150,6 +154,7 @@ const state: AppState = {
   cutSpeed: null,
   cutPressure: null,
   cutDepth: null,
+  cutPasses: 1,
   backingCards: false,
   cardBorderMm: DEFAULT_CARD_BORDER_MM,
   cardMode: "fit",
@@ -176,7 +181,7 @@ const state: AppState = {
   lastPlacements: [],
   studio3: null,
   studio3Status: null,
-  cutter: { session: null, connecting: false, job: null, statusText: null, error: null, log: null, manualRetryKind: null, manualRetryDryRun: false, jog: null, jogStepMm: 1, busyOp: false, connectionLost: false, reconnecting: null, resume: null },
+  cutter: { session: null, connecting: false, job: null, statusText: null, error: null, log: null, manualRetryKind: null, manualRetryResuming: false, manualRetryDryRun: false, jog: null, jogStepMm: 1, busyOp: false, connectionLost: false, reconnecting: null, resume: null },
 };
 
 // Saves the sheet in the browser shortly after each change (see "autosave" near the end).
@@ -257,6 +262,7 @@ const cardPassesSlider = document.getElementById("cardPassesSlider") as HTMLInpu
 const cardPassesValue = document.getElementById("cardPassesValue") as HTMLSpanElement;
 const savePresetBtn = document.getElementById("savePresetBtn") as HTMLButtonElement;
 const forgetPresetBtn = document.getElementById("forgetPresetBtn") as HTMLButtonElement;
+const cutterBlockEl = document.getElementById("cutterBlock") as HTMLDivElement;
 const resumeBox = document.getElementById("resumeBox") as HTMLDivElement;
 const resumeText = document.getElementById("resumeText") as HTMLDivElement;
 const resumeCutBtn = document.getElementById("resumeCutBtn") as HTMLButtonElement;
@@ -286,7 +292,7 @@ const printCutLinesToggle = document.getElementById("printCutLinesToggle") as HT
 const marksTipEl = document.getElementById("marksTip") as HTMLDivElement;
 const sendToCutterBtn = document.getElementById("sendToCutterBtn") as HTMLButtonElement;
 const cutChecklistEl = document.getElementById("cutChecklist") as HTMLDivElement;
-const cutterStatusEl = document.getElementById("cutterStatus") as HTMLDivElement;
+const cutterStatusEl = document.getElementById("cutterStatus") as HTMLElement;
 const cutterConnectBtn = document.getElementById("cutterConnectBtn") as HTMLButtonElement;
 const cutterStatusRow = document.getElementById("cutterStatusRow") as HTMLDivElement;
 const cutterPill = document.getElementById("cutterPill") as HTMLButtonElement;
@@ -333,6 +339,8 @@ const cutPressureDefault = document.getElementById("cutPressureDefault") as HTML
 const cutDepthSlider = document.getElementById("cutDepthSlider") as HTMLInputElement;
 const cutDepthValue = document.getElementById("cutDepthValue") as HTMLSpanElement;
 const cutDepthDefault = document.getElementById("cutDepthDefault") as HTMLSpanElement;
+const cutPassesSlider = document.getElementById("cutPassesSlider") as HTMLInputElement;
+const cutPassesValue = document.getElementById("cutPassesValue") as HTMLSpanElement;
 const copyLogBtn = document.getElementById("copyLogBtn") as HTMLButtonElement;
 const calSheetBtn = document.getElementById("calSheetBtn") as HTMLButtonElement;
 const calCutBtn = document.getElementById("calCutBtn") as HTMLButtonElement;
@@ -370,6 +378,7 @@ interface MyPaper {
   speed: number;
   pressure: number;
   depth: number;
+  passes?: number; // sticker-outline passes (absent in papers saved before this existed: 1)
   card: { pressure: number; depth: number; passes: number };
 }
 
@@ -528,6 +537,7 @@ interface PaperPreset {
   speed: number;
   pressure: number;
   depth: number;
+  passes?: number;
   card?: { pressure: number; depth: number; passes: number };
 }
 
@@ -553,6 +563,7 @@ function applyPaperPreset() {
   state.cutSpeed = pr?.speed ?? null; // for a paper of the user's own these are the paper's own values
   state.cutPressure = pr?.pressure ?? null;
   state.cutDepth = pr?.depth ?? null;
+  state.cutPasses = mine?.passes ?? pr?.passes ?? 1;
   // A paper with no saved card settings gets the gentle defaults, never the last paper's values.
   const card = mine?.card ?? pr?.card ?? DEFAULT_CARD_CUT;
   state.cardPressure = card.pressure;
@@ -562,7 +573,7 @@ function applyPaperPreset() {
 
 function currentSettingsSnapshot() {
   const m = currentCutMaterial();
-  return { speed: m.speed, pressure: m.pressure, depth: m.autoBladeDepth, card: { pressure: state.cardPressure, depth: state.cardDepth, passes: state.cardPasses } };
+  return { speed: m.speed, pressure: m.pressure, depth: m.autoBladeDepth, passes: state.cutPasses, card: { pressure: state.cardPressure, depth: state.cardDepth, passes: state.cardPasses } };
 }
 
 /** Cut settings for the selected paper type, with the speed, pressure and depth sliders' choices if they've been moved. */
@@ -667,7 +678,11 @@ function markZones(sheet: SheetSize): KeepoutRect[] {
 function cardSpecFor(design: DesignResult, x: number, y: number, rotated: boolean): CardSpec {
   const w = rotated ? design.actualHmm : design.actualWmm;
   const h = rotated ? design.actualWmm : design.actualHmm;
-  return cardSpec(x, y, w, h, cardOptions());
+  // The packer turns the card's box a quarter turn; working from the swapped sticker size instead
+  // would give a square sticker the wrong way round.
+  const base = cardSize(design.actualWmm, design.actualHmm, cardOptions());
+  const card = rotated ? { w: base.h, h: base.w } : base;
+  return { sticker: { x, y, w, h }, card: { x: x - (card.w - w) / 2, y: y - (card.h - h) / 2, w: card.w, h: card.h } };
 }
 
 /** How far a card reaches past its sticker on each axis (both 0 with cards off). */
@@ -898,7 +913,7 @@ function fillSheetWithSelected() {
     return n + Math.max(1, w * h);
   }, 0);
   const usableArea = Math.max(0, sheet.widthMm - 2 * packingMarginMm()) * Math.max(0, sheet.heightMm - 2 * packingMarginMm());
-  let hi = Math.min(300, Math.floor(usableArea / boxArea) + 2);
+  let hi = Math.min(500, Math.floor(usableArea / boxArea) + 2);
   const others = state.designs.filter((d) => d.design && !ids.has(d.id)).reduce((n, d) => n + (d.pinned ? 1 : Math.max(1, d.copies ?? 1)), 0);
   const fits = (k: number): boolean => computeSheetItems(sheet, { ids, copies: k }).placements.length === others + k * targets.length;
   let lo = 0; // the most known to fit
@@ -934,7 +949,7 @@ function estimateBaseSeconds(items: SheetItem[]): { kiss: number; cards: number;
   const m = currentCutMaterial();
   const kissLen = items.reduce((n, it) => n + placedCutContours(it.design, it.x, it.y, it.rotated).reduce((k, c) => k + pathLengthMm(c), 0), 0);
   const perOutline = 0.6; // lifting, travelling and waiting for the cutter between packets
-  const kiss = kissLen / (Math.max(1, m.speed) * 10) + items.length * perOutline;
+  const kiss = state.cutPasses * (kissLen / (Math.max(1, m.speed) * 10) + items.length * perOutline);
   let cards = 0;
   if (state.backingCards) {
     const cardLen = items.reduce((n, it) => n + pathLengthMm(cardContour(cardSpecFor(it.design, it.x, it.y, !!it.rotated), DEFAULT_CARD_RADIUS_MM, state.cardNotch)), 0);
@@ -1030,6 +1045,7 @@ function render() {
 
   if (!hasImages) {
     summaryEl.textContent = "Upload an image to begin";
+    summaryEl.classList.remove("summary-warning");
     viewportInner.innerHTML = "";
     overlayLayer.innerHTML = "";
     return;
@@ -1042,6 +1058,7 @@ function render() {
     applyCameraTransform();
     renderOverlay(sel);
     summaryEl.textContent = `${fmtIn(sel.design.actualWmm)} × ${fmtIn(sel.design.actualHmm)} in`;
+    summaryEl.classList.remove("summary-warning");
   } else if (state.activeTab === "sheet") {
     if (state.needsRefit) refitCamera(sheet.widthMm, sheet.heightMm);
     viewportInner.innerHTML = toScreenSVG(screenSheetSVG(buildSheetSVG(items, sheet, currentRegmarkStyle()), sheet));
@@ -1280,6 +1297,8 @@ zoomFitBtn.addEventListener("click", () => {
 window.addEventListener("keydown", (e) => {
   const tag = (e.target as HTMLElement)?.tagName;
   if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+  const browserShortcut = (e.ctrlKey || e.metaKey || e.altKey) && ["+", "=", "-", "_", "0"].includes(e.key); // Ctrl+0 etc. zoom the page, not the sheet
+  if (browserShortcut) return;
   if (e.key === "+" || e.key === "=") zoomStep(1.25);
   else if (e.key === "-" || e.key === "_") zoomStep(0.8);
   else if (e.key === "0") {
@@ -1301,6 +1320,7 @@ window.addEventListener("keydown", (e) => {
 });
 
 window.addEventListener("resize", () => {
+  setPanelWidth(controlPanel.getBoundingClientRect().width, false); // first: the sheet is fitted to what's left
   state.needsRefit = true;
   render();
 });
@@ -1585,12 +1605,14 @@ function startResize(e: PointerEvent, design: StickerDesign, hd: (typeof HANDLE_
   function onUp(ev: PointerEvent) {
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onUp);
+    window.removeEventListener("pointercancel", onUp);
     (ev.target as Element)?.releasePointerCapture?.(ev.pointerId);
     recompute(); // re-packs the sheet (if applicable) and re-renders + re-anchors the overlay
   }
 
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp);
+  window.addEventListener("pointercancel", onUp);
 }
 
 // ---- drag a pinned sticker around the sheet ----
@@ -1860,11 +1882,22 @@ async function handleFiles(files: FileList | File[]) {
       renderStudio3();
     }
   }
-  for (const file of list.filter((f) => !isStudio3File(f))) {
-    const dataUrl = await readAsDataURL(file);
+  const skipped: string[] = [];
+  const project = list.find((f) => f.name.toLowerCase().endsWith(PROJECT_EXTENSION));
+  if (project) await openProject(project);
+  for (const file of list.filter((f) => !isStudio3File(f) && f !== project)) {
+    let dataUrl: string;
+    try {
+      dataUrl = await readAsDataURL(file);
+    } catch {
+      skipped.push(file.name);
+      continue;
+    }
     await new Promise<void>((resolve) => {
       const img = new Image();
+      img.onerror = () => (skipped.push(file.name), resolve()); // not an image this browser can read: skip it
       img.onload = () => {
+        try {
         const raw = extractAlphaMask(img);
         const bw = raw.rawBBox.maxX - raw.rawBBox.minX;
         const bh = raw.rawBBox.maxY - raw.rawBBox.minY;
@@ -1890,6 +1923,10 @@ async function handleFiles(files: FileList | File[]) {
         };
         state.designs.push(design);
         selectOnly(design.id);
+        } catch (e) {
+          console.warn(`CameoCut5: couldn't use ${file.name}`, e);
+          skipped.push(file.name);
+        }
         resolve();
       };
       img.src = dataUrl;
@@ -1898,6 +1935,7 @@ async function handleFiles(files: FileList | File[]) {
   state.needsRefit = true;
   state.editingSelected = false;
   recompute();
+  if (skipped.length > 0) window.alert(`Couldn't use: ${skipped.join(", ")}. Only images (PNG, JPG, SVG…) can be added.`);
   if (!svgImportWarned && list.some((f) => !isStudio3File(f) && isSvgFile(f))) {
     svgImportWarned = true;
     await showAlert({
@@ -2082,17 +2120,26 @@ cardBorderSlider.addEventListener("input", () => {
   state.cardBorderMm = parseFloat(cardBorderSlider.value);
   recompute();
 });
+/** Slider settings that don't repack the sheet still need to be kept by the autosave and the undo history. */
+function settingChanged() {
+  autosaver.schedule();
+  historyNote();
+  renderEstimate(lastSheetItems, currentSheet());
+}
 cardPressureSlider.addEventListener("input", () => {
   state.cardPressure = parseInt(cardPressureSlider.value, 10);
   renderCards();
+  settingChanged();
 });
 cardDepthSlider.addEventListener("input", () => {
   state.cardDepth = parseInt(cardDepthSlider.value, 10);
   renderCards();
+  settingChanged();
 });
 cardPassesSlider.addEventListener("input", () => {
   state.cardPasses = parseInt(cardPassesSlider.value, 10);
   renderCards();
+  settingChanged();
 });
 
 noCutZonesToggle.addEventListener("change", () => {
@@ -2175,6 +2222,8 @@ async function buildOutputSVG(includeCutLines: boolean, forPrint = false): Promi
 
 /** Runs a print/export, disabling its button while artwork is being baked (it can take a moment). */
 async function withBusyButton(btn: HTMLButtonElement, fn: () => Promise<void>) {
+  if (btn.dataset.busy) return; // a click while it's already working
+  btn.dataset.busy = "1";
   const label = btn.textContent;
   btn.disabled = true;
   btn.textContent = "Preparing…";
@@ -2185,7 +2234,9 @@ async function withBusyButton(btn: HTMLButtonElement, fn: () => Promise<void>) {
     alert(`Couldn't prepare the artwork: ${e instanceof Error ? e.message : e}`);
   } finally {
     btn.textContent = label;
+    delete btn.dataset.busy;
     btn.disabled = false;
+    render(); // sets the button from the sheet as it is now (it may have been emptied meanwhile)
   }
 }
 
@@ -2224,6 +2275,7 @@ printBtn.addEventListener("click", () =>
 
 printCutLinesToggle.addEventListener("change", () => {
   state.printCutLines = printCutLinesToggle.checked;
+  settingChanged();
 });
 
 // ---- cutter ----
@@ -2310,6 +2362,7 @@ function renderCutter() {
     cutSpeedSlider.max = String(c.session.model.speedRange[1]);
     cutPressureSlider.max = String(c.session.model.pressureRange[1]);
     cardPressureSlider.max = String(c.session.model.pressureRange[1]);
+    cardPressureSlider.value = String(state.cardPressure); // the max may have been what clamped it
     if (state.cardPressure > c.session.model.pressureRange[1]) state.cardPressure = c.session.model.pressureRange[1];
   }
   cutSpeedSlider.value = String(m.speed);
@@ -2324,6 +2377,9 @@ function renderCutter() {
   cutDepthValue.textContent = String(m.autoBladeDepth);
   cutDepthDefault.textContent = m.autoBladeDepth === defaultDepth ? "(Paper Type default)" : `(Paper Type default ${defaultDepth})`;
   cutDepthSlider.disabled = running;
+  cutPassesSlider.value = String(state.cutPasses);
+  cutPassesValue.textContent = String(state.cutPasses);
+  cutPassesSlider.disabled = running;
 
   // Opens the connection dialog, or disconnects whichever link is in use.
   cutterConnectBtn.textContent = c.session ? "Disconnect" : "Connect…";
@@ -2339,11 +2395,16 @@ function renderCutter() {
   copyLogBtn.disabled = !c.log;
   manualRegBtn.hidden = !c.manualRetryKind || !c.session || running;
   const pending = resumable();
+  if (c.job || c.jog || c.error || pending) {
+    // The jog pad, errors and the Resume box live in this menu: it can't stay folded over them.
+    cutterBlockEl.classList.remove("collapsed");
+    cutterBlockEl.querySelector(".block-title")?.setAttribute("aria-expanded", "true");
+  }
   resumeBox.hidden = !pending || !!c.job;
   if (pending) {
     const where =
       pending.cp.stage === "kiss"
-        ? `Cut stopped after ${pending.cp.done} of ${pending.kissTotal} outlines.`
+        ? `Cut stopped after ${pending.cp.done} of ${pending.kissTotal * Math.max(1, pending.kissPasses ?? 1)} outline cuts.`
         : `Cut stopped on the backing cards: ${pending.cp.done} of ${pending.cardTotal * Math.max(1, pending.cardPasses)} card cuts done.`;
     resumeText.textContent = `${where} ${c.session ? "Keep the sheet where it is." : "Connect the cutter to carry on."}`;
     resumeCutBtn.disabled = !c.session || running;
@@ -2415,8 +2476,9 @@ async function openBleSession(transport: WebBluetoothTransport): Promise<CutterS
 
 async function connectCutter(link: CutterLink) {
   const c = state.cutter;
-  stopAutoReconnect(); // connecting by hand takes over
+  stopAutoReconnect(); // connecting by hand takes over...
   c.connecting = true;
+  await reconnectTask.catch(() => undefined); // ...once an attempt already under way has let go of the cutter
   c.error = null;
   c.statusText = null;
   renderCutter();
@@ -2448,6 +2510,8 @@ async function connectCutter(link: CutterLink) {
       c.session = session;
       c.manualRetryKind = null;
       if ((state.cutSpeed ?? 0) > session.model.speedRange[1]) state.cutSpeed = null;
+      if ((state.cutPressure ?? 0) > session.model.pressureRange[1]) state.cutPressure = null;
+      if (state.cardPressure > session.model.pressureRange[1]) state.cardPressure = session.model.pressureRange[1];
       cutterDialog.close();
     }
   } catch (e) {
@@ -2499,7 +2563,7 @@ function buildCutJob(session: CutterSession, kind: CutKind): CutJob {
   const material = currentCutMaterial();
   const sheet = currentSheet();
   if (kind === "test") {
-    return { label: "test square", paths: testSquarePaths(), ...layoutJob(sheet, session.model, false), material };
+    return { label: "test square", paths: testSquarePaths(), ...layoutJob(sheet, session.model, false), material, passes: state.cutPasses };
   }
   if (kind === "testCard") {
     // One card in the same spot as the test square, cut through with the card settings.
@@ -2534,7 +2598,7 @@ function buildCutJob(session: CutterSession, kind: CutKind): CutJob {
         passes: state.cardPasses,
       }
     : undefined;
-  return { label: "sheet", paths: buildCutPaths(items), ...layout, material, throughCut };
+  return { label: "sheet", paths: buildCutPaths(items), ...layout, material, passes: state.cutPasses, throughCut };
 }
 
 /** Shows the jog pad and waits until the user registers (resolve) or cancels (reject). */
@@ -2566,31 +2630,50 @@ function setResume(info: ResumeInfo | null) {
 function loadResume() {
   try {
     const v = JSON.parse(lsGet(RESUME_KEY) ?? "null") as ResumeInfo | null;
-    if (v && typeof v.fp === "string" && v.cp && typeof v.cp.done === "number") state.cutter.resume = v;
+    if (v && typeof v.fp === "string" && v.cp && typeof v.cp.done === "number" && typeof v.at === "number") state.cutter.resume = v;
   } catch {
     // unreadable: nothing to resume
   }
 }
 
 /** A saved cut only carries on for the sheet it was made from. */
+const RESUME_MAX_AGE_MS = 12 * 3600_000; // a stopped cut is only worth carrying on the same day
 function resumable(): ResumeInfo | null {
   const r = state.cutter.resume;
-  return r && r.fp === layoutFingerprint() ? r : null;
+  return r && r.fp === layoutFingerprint() && Date.now() - r.at < RESUME_MAX_AGE_MS ? r : null;
 }
 
 let wakeLock: WakeLockSentinel | null = null;
-/** Keeps the Chromebook awake while it cuts: a sleeping computer drops the Bluetooth link. */
-async function keepAwake(on: boolean) {
+let wantAwake = false;
+/** Asks the browser to keep the screen on if a cut wants it and no lock is held. */
+async function takeWakeLock() {
   try {
-    if (on) wakeLock = (await navigator.wakeLock?.request("screen")) ?? null;
-    else {
-      await wakeLock?.release();
-      wakeLock = null;
-    }
+    if (!wantAwake || wakeLock) return;
+    const lock = (await navigator.wakeLock?.request("screen")) ?? null;
+    if (!lock) return;
+    if (wantAwake && !wakeLock) wakeLock = lock;
+    else await lock.release(); // the cut ended (or another request won) while this one was pending
   } catch {
     // not available or refused: the cut goes on anyway
   }
 }
+/** Keeps the Chromebook awake while it cuts: a sleeping computer drops the Bluetooth link. */
+function keepAwake(on: boolean) {
+  wantAwake = on;
+  if (on) void takeWakeLock();
+  else {
+    const lock = wakeLock;
+    wakeLock = null;
+    void lock?.release().catch(() => undefined);
+  }
+}
+// A hidden tab loses its lock; take it again when the tab is back and a cut is still running.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && wantAwake) {
+    wakeLock = null;
+    void takeWakeLock();
+  }
+});
 
 async function runCutterJob(kind: CutKind, registration: "auto" | "manual" = "auto", dryRun = false, resuming = false) {
   const c = state.cutter;
@@ -2612,6 +2695,7 @@ async function runCutterJob(kind: CutKind, registration: "auto" | "manual" = "au
     if (resumeInfo) {
       // The blade settings the cut started with, not whatever the sliders say now.
       job.material = resumeInfo.material;
+      job.passes = resumeInfo.kissPasses ?? 1;
       if (job.throughCut && resumeInfo.cardMaterial) job.throughCut = { ...job.throughCut, material: resumeInfo.cardMaterial, passes: resumeInfo.cardPasses };
       const sameShape = job.paths.length === resumeInfo.kissTotal && (job.throughCut?.paths.length ?? 0) === resumeInfo.cardTotal;
       if (!sameShape) throw new CutJobError("The sheet is different from the one that was being cut, so the cut can't carry on. Send the whole sheet again.");
@@ -2626,10 +2710,11 @@ async function runCutterJob(kind: CutKind, registration: "auto" | "manual" = "au
   const startedAt = Date.now();
   c.job = controller;
   const trackResume = kind === "sheet" && !dryRun;
+  const itemsCut = lastSheetItems; // the sheet as it was when the cut started, even if it's edited meanwhile
   let lastCheckpoint: CutCheckpoint | null = resumeInfo?.cp ?? null;
   const fingerprint = layoutFingerprint();
   if (trackResume && !resumeInfo) setResume(null); // a fresh cut replaces an old unfinished one
-  void keepAwake(true);
+  keepAwake(true);
   let phase: CutPhase = "waiting";
   let progress: number | null = null;
   const cuttingText = (f: number) => `${dryRun ? "Tracing, blade up" : "Cutting"}… ${Math.round(f * 100)}%`;
@@ -2665,7 +2750,7 @@ async function runCutterJob(kind: CutKind, registration: "auto" | "manual" = "au
     );
     if (trackResume) {
       setResume(null);
-      if (!resumeInfo) learnCutTime(lastSheetItems, (Date.now() - startedAt) / 1000); // a resumed cut's time isn't the whole sheet's
+      if (!resumeInfo) learnCutTime(itemsCut, (Date.now() - startedAt) / 1000); // a resumed cut's time isn't the whole sheet's
     }
   } catch (e) {
     const cancelledOnCutter = e instanceof CutterCancelledError;
@@ -2695,6 +2780,8 @@ async function runCutterJob(kind: CutKind, registration: "auto" | "manual" = "au
         cardMaterial: job.throughCut?.material ?? null,
         cardPasses: job.throughCut?.passes ?? 0,
         kissTotal: job.paths.length,
+        kissPasses: job.passes ?? 1,
+        at: Date.now(),
         cardTotal: job.throughCut?.paths.length ?? 0,
       });
       c.error = `${c.error ?? ""} Reconnect and tap Resume cut. Don't move the sheet.`.trim();
@@ -2702,15 +2789,16 @@ async function runCutterJob(kind: CutKind, registration: "auto" | "manual" = "au
       setResume(null);
     }
     const marksTip = currentPaperType().marksTip;
-    if (e instanceof RegmarkNotFoundError && marksTip) c.error += ` ${marksTip.summary} ${marksTip.detail}`;
+    if (e instanceof RegmarkNotFoundError && marksTip) c.error = `${c.error ?? ""} ${marksTip.summary} ${marksTip.detail}`.trim();
     if (e instanceof RegmarkNotFoundError && registration === "auto") {
       c.manualRetryKind = kind;
       c.manualRetryDryRun = dryRun;
+      c.manualRetryResuming = resuming;
     }
   } finally {
     c.job = null;
     c.jog = null;
-    void keepAwake(false);
+    keepAwake(false);
     renderCutter();
   }
 }
@@ -2768,7 +2856,7 @@ savePresetBtn.addEventListener("click", () => {
   const mine = myPapers.find((p) => p.id === state.paperTypeId);
   if (mine) {
     // A paper type of the user's own: the button saves changes to it.
-    Object.assign(mine, { speed: snap.speed, pressure: snap.pressure, depth: snap.depth, card: snap.card });
+    Object.assign(mine, { speed: snap.speed, pressure: snap.pressure, depth: snap.depth, passes: snap.passes, card: snap.card });
     storeMyPapers();
     applyPaperPreset(); // the sliders now sit on the paper's own values
     recompute();
@@ -2847,20 +2935,29 @@ cutSpeedSlider.addEventListener("input", () => {
   const speed = parseInt(cutSpeedSlider.value, 10);
   state.cutSpeed = speed === currentPaperType().cutMaterial.speed ? null : speed;
   renderCutter();
+  settingChanged();
 });
 
 cutPressureSlider.addEventListener("input", () => {
   const pressure = parseInt(cutPressureSlider.value, 10);
   state.cutPressure = pressure === currentPaperType().cutMaterial.pressure ? null : pressure;
   renderCutter();
+  settingChanged();
 });
 
 // AutoBlade depth: how far the blade sticks out. Thicker media (vinyl) needs more than paper; more
 // pressure can't make up for a blade that barely reaches through the top layer.
+cutPassesSlider.addEventListener("input", () => {
+  state.cutPasses = parseInt(cutPassesSlider.value, 10);
+  renderCutter();
+  settingChanged();
+});
+
 cutDepthSlider.addEventListener("input", () => {
   const depth = parseInt(cutDepthSlider.value, 10);
   state.cutDepth = depth === currentPaperType().cutMaterial.autoBladeDepth ? null : depth;
   renderCutter();
+  settingChanged();
 });
 
 
@@ -2935,7 +3032,7 @@ copyLogBtn.addEventListener("click", async () => {
 
 manualRegBtn.addEventListener("click", () => {
   const kind = state.cutter.manualRetryKind;
-  if (kind) void runCutterJob(kind, "manual", state.cutter.manualRetryDryRun);
+  if (kind) void runCutterJob(kind, "manual", state.cutter.manualRetryDryRun, state.cutter.manualRetryResuming);
 });
 
 jogPad.addEventListener("click", async (e) => {
@@ -2973,6 +3070,7 @@ discardResumeBtn.addEventListener("click", () => {
 
 sendToCutterBtn.addEventListener("click", () => {
   if (state.cutter.job) abortCutterJob();
+  else if (resumable() && !window.confirm("A cut that stopped part-way can still be resumed (Resume cut). Cut the whole sheet again instead?")) return;
   else void runCutterJob("sheet");
 });
 
@@ -2995,6 +3093,7 @@ if (webUsbSupported()) {
 const RECONNECT_EVERY_MS = 4000;
 const RECONNECT_GIVE_UP_MS = 3 * 60_000;
 let reconnectRun = 0; // a new number cancels the loop that holds the old one
+let reconnectTask: Promise<void> = Promise.resolve();
 
 function stopAutoReconnect() {
   reconnectRun++;
@@ -3029,7 +3128,7 @@ async function autoReconnect(lost: WebBluetoothTransport) {
       renderCutter();
       return;
     } catch {
-      await new Promise((r) => setTimeout(r, RECONNECT_EVERY_MS));
+      for (let waited = 0; waited < RECONNECT_EVERY_MS && !cancelled(); waited += 500) await new Promise((r) => setTimeout(r, 500));
     }
   }
   if (run === reconnectRun) {
@@ -3049,7 +3148,7 @@ function onBluetoothLost(transport: WebBluetoothTransport) {
   state.cutter.error = "Lost the Bluetooth connection to the cutter (turned off or out of range).";
   void session.close();
   renderCutter();
-  void autoReconnect(transport);
+  reconnectTask = autoReconnect(transport);
 }
 
 if (webSerialSupported()) {
@@ -3084,6 +3183,7 @@ type SheetSettings = Pick<
   | "cutSpeed"
   | "cutPressure"
   | "cutDepth"
+  | "cutPasses"
   | "backingCards"
   | "cardBorderMm"
   | "cardMode"
@@ -3110,8 +3210,8 @@ interface SavedSheet {
 }
 
 function sheetSettings(): SheetSettings {
-  const { paperTypeId, fillMode, allowRotation, showNoCutZones, marginMm, preserveSharpCorners, gapMm, cutSpeed, cutPressure, cutDepth, backingCards, cardBorderMm, cardMode, cardSquare, cardWidthMm, cardHeightMm, cardNotch, cardPressure, cardDepth, cardPasses, colorAdjust, printCutLines, regmarksEnabled, regmarkStyle } = state;
-  return { paperTypeId, fillMode, allowRotation, showNoCutZones, marginMm, preserveSharpCorners, gapMm, cutSpeed, cutPressure, cutDepth, backingCards, cardBorderMm, cardMode, cardSquare, cardWidthMm, cardHeightMm, cardNotch, cardPressure, cardDepth, cardPasses, colorAdjust, printCutLines, regmarksEnabled, regmarkStyle };
+  const { paperTypeId, fillMode, allowRotation, showNoCutZones, marginMm, preserveSharpCorners, gapMm, cutSpeed, cutPressure, cutDepth, cutPasses, backingCards, cardBorderMm, cardMode, cardSquare, cardWidthMm, cardHeightMm, cardNotch, cardPressure, cardDepth, cardPasses, colorAdjust, printCutLines, regmarksEnabled, regmarkStyle } = state;
+  return { paperTypeId, fillMode, allowRotation, showNoCutZones, marginMm, preserveSharpCorners, gapMm, cutSpeed, cutPressure, cutDepth, cutPasses, backingCards, cardBorderMm, cardMode, cardSquare, cardWidthMm, cardHeightMm, cardNotch, cardPressure, cardDepth, cardPasses, colorAdjust, printCutLines, regmarksEnabled, regmarkStyle };
 }
 
 /** Everything the saved sheet holds except the artwork itself, which only changes with the sticker ids. */
@@ -3149,6 +3249,7 @@ function isSavedSheet(x: unknown): x is SavedSheet {
 }
 
 /** Puts back the sheet saved last time, if there is one and nothing has been added since the page opened. */
+let restoreSkipped = false;
 async function restoreSheet(): Promise<void> {
   let saved: unknown;
   try {
@@ -3157,7 +3258,13 @@ async function restoreSheet(): Promise<void> {
     console.warn("CameoCut5: couldn't read the saved sheet", e);
     return;
   }
-  if (!isSavedSheet(saved) || state.designs.length > 0) return; // don't replace anything added meanwhile
+  if (!isSavedSheet(saved)) return;
+  if (state.designs.length > 0) {
+    restoreSkipped = true; // something was added meanwhile: keep it, and save it
+    return;
+  }
+  // The first card values were guesses that were too strong; a sheet saved with them gets the gentle ones.
+  if (saved.settings.cardPressure === 25 && saved.settings.cardDepth === 7) saved.settings = { ...saved.settings, cardPressure: DEFAULT_CARD_CUT.pressure, cardDepth: DEFAULT_CARD_CUT.depth };
   try {
     applySavedSheet(saved, true);
   } catch (e) {
@@ -3179,7 +3286,6 @@ function applySavedSheet(saved: SavedSheet, refit: boolean) {
   const { settings, sheet, designs } = saved;
   const paperTypeId = allPaperTypes().some((p) => p.id === settings.paperTypeId) ? settings.paperTypeId : state.paperTypeId;
   Object.assign(state, settings, { paperTypeId, colorAdjust: settings.colorAdjust ? { ...settings.colorAdjust } : null, fillMode: "single" });
-  if (state.cardPressure === 25 && state.cardDepth === 7) Object.assign(state, { cardPressure: DEFAULT_CARD_CUT.pressure, cardDepth: DEFAULT_CARD_CUT.depth }); // the first guesses, which were too strong
   state.sheetIndex = sheetIndexFor(sheet.widthMm, sheet.heightMm);
   state.designs = designs.map(cloneDesign);
   state.studio3 = saved.studio3;
@@ -3213,16 +3319,32 @@ async function saveProject() {
 }
 
 async function openProject(file: File) {
+  let previousPapers: MyPaper[] | null = null;
   try {
     const project = (await decodeProject(new Uint8Array(await file.arrayBuffer()))) as ProjectFile | null;
     if (project?.app !== "CameoCut5" || !isSavedSheet({ ...project, studio3: null })) throw new Error("this isn't a CameoCut5 project");
+    if (state.cutter.job) throw new Error("wait for the cut to finish");
     if (state.designs.length > 0 && !window.confirm("Replace the sheet you have now with this project? Undo brings it back.")) return;
-    for (const p of project.papers ?? []) if (!isMyPaper(p.id)) myPapers.push(p);
+    previousPapers = myPapers.slice();
+    for (const p of project.papers ?? []) {
+      const ok = typeof p?.id === "string" && typeof p.name === "string" && [p.hue, p.speed, p.pressure, p.depth, p.card?.pressure, p.card?.depth, p.card?.passes].every((n) => Number.isFinite(n));
+      if (!ok) continue;
+      const at = myPapers.findIndex((m) => m.id === p.id);
+      if (at >= 0) myPapers[at] = p; // the project's numbers are the ones this sheet was made with
+      else myPapers.push(p);
+    }
     storeMyPapers();
     renderPaperGrid();
     const studio3 = project.studio3 ? { doc: parseStudio3(project.studio3.bytes), fileName: project.studio3.fileName } : null;
-    applySavedSheet({ ...project, studio3 }, true);
+    const known = sheetSettings() as unknown as Record<string, unknown>;
+    const settings = Object.fromEntries(Object.entries(project.settings).filter(([k]) => k in known)) as SavedSheet["settings"]; // nothing but sheet settings gets onto the state
+    applySavedSheet({ ...project, settings, studio3 }, true);
   } catch (e) {
+    if (previousPapers) {
+      myPapers = previousPapers; // a project that didn't open adds nothing
+      storeMyPapers();
+      renderPaperGrid();
+    }
     console.error(e);
     window.alert(`Couldn't open ${file.name}: ${errorText(e)}`);
   }
@@ -3484,7 +3606,6 @@ panelResizer.addEventListener("keydown", (e) => {
   state.needsRefit = true;
   render();
 });
-window.addEventListener("resize", () => setPanelWidth(controlPanel.getBoundingClientRect().width, false));
 
 function readCollapsed(): string[] {
   try {
@@ -3558,7 +3679,7 @@ applyPaperPreset();
 loadResume();
 render();
 void restoreSheet().finally(() => {
-  autosaver.enable(autosaveFingerprint());
+  autosaver.enable(restoreSkipped ? "" : autosaveFingerprint());
   historyStart(); // the restored sheet is where Undo stops
 });
 if (!isSupportedBrowser()) showUnsupportedBrowserAlert();

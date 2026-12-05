@@ -562,3 +562,30 @@ describe("card passes in place", () => {
     expect(t.log.filter((c) => /^D\d/.test(c)).length).toBe(4); // only the last cut of card 2
   });
 });
+
+describe("sticker outline passes", () => {
+  const three = [...testSquarePaths(40, 40, 10, 0), ...testSquarePaths(60, 40, 10, 0)];
+  const draws = async (passes: number, resume?: CutCheckpoint, dryRun = false) => {
+    const t = new FakeTransport(cameo3Responder());
+    const session = await CutterSession.open(t, cameo3);
+    const seen: number[] = [];
+    await session.run({ ...job(false), paths: three, passes, dryRun }, { onCheckpoint: (c) => seen.push(c.done) }, undefined, resume);
+    return { count: t.log.filter((c) => /^D\d/.test(c)).length, seen };
+  };
+
+  it("cuts each outline all its passes in a row and counts every cut", async () => {
+    const one = await draws(1);
+    const two = await draws(2);
+    expect(two.count).toBe(one.count * 2);
+    expect(two.seen).toEqual([1, 2, 3, 4]);
+  });
+
+  it("carries on from a cut that was reached", async () => {
+    const one = await draws(1);
+    expect((await draws(2, { stage: "kiss", pass: 0, done: 3 })).count).toBe(one.count / 2);
+  });
+
+  it("traces once in a dry run", async () => {
+    expect((await draws(3, undefined, true)).count).toBe(0); // blade up: moves, no draws
+  });
+});

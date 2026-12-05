@@ -36,6 +36,8 @@ export interface CutCheckpoint {
 
 export interface CutJob {
   paths: Contour[]; // sheet millimetres
+  /** How many times each outline is cut, one pass right after the other (default 1). */
+  passes?: number;
   frame: CutFrame;
   regmarks: RegmarkSpec | null;
   /** How to register against the marks: the cutter's automatic scan (default), or the user jogging the tool onto the first mark. */
@@ -243,10 +245,12 @@ export class CutterSession {
       const through = job.throughCut && job.throughCut.paths.length > 0 ? job.throughCut : null;
       const throughPasses = through ? (job.dryRun ? 1 : Math.max(1, through.passes)) : 0;
       // Progress runs across all passes, weighted by how many outlines each has.
-      const kissWeight = paths.length;
+      const kissPasses = job.dryRun ? 1 : Math.max(1, Math.round(job.passes ?? 1));
+      const kissPaths = paths.flatMap((p) => Array.from({ length: kissPasses }, () => p)); // each outline all its passes in a row
+      const kissWeight = kissPaths.length;
       const totalWeight = kissWeight + (through ? through.paths.length * throughPasses : 0);
-      if ((!resume || resume.stage === "kiss") && paths.length > 0) {
-        await this.protocol.cut(paths, job.frame, {
+      if ((!resume || resume.stage === "kiss") && kissPaths.length > 0) {
+        await this.protocol.cut(kissPaths, job.frame, {
           onProgress: events.onProgress && ((f) => events.onProgress?.((f * kissWeight) / totalWeight)),
           signal,
           bladeUp: job.dryRun,
