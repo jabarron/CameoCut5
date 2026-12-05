@@ -47,11 +47,17 @@ export interface BleLink {
   control: CharacteristicLike;
   disconnect(): void;
   onDisconnect(listener: () => void): void;
+  /** The browser's handle on the cutter, so it can be connected again after a drop without the picker. */
+  device?: BluetoothDevice;
 }
 
 export class WebBluetoothTransport implements Transport {
   readonly label: string;
   readonly deviceName: string;
+  /** The Bluetooth device behind this link, if the browser gave one. */
+  get device(): BluetoothDevice | undefined {
+    return this.link.device;
+  }
   private readonly link: BleLink;
   private readonly queue = new ByteQueue();
   private writing: Promise<void> = Promise.resolve();
@@ -174,6 +180,7 @@ async function connectDevice(device: BluetoothDevice, connectTimeoutMs = 20_000)
     control,
     disconnect: () => gatt.disconnect(),
     onDisconnect: (listener) => device.addEventListener("gattserverdisconnected", listener),
+    device,
   };
   try {
     return await WebBluetoothTransport.open(link);
@@ -213,4 +220,14 @@ export async function reconnectBleCutter(): Promise<WebBluetoothTransport | null
     }
   }
   return null;
+}
+
+/**
+ * Connects again to the cutter a lost link was using (no picker), once it's back on and in range.
+ * Throws while it can't be reached, so callers retry.
+ */
+export function reconnectLostBleCutter(lost: WebBluetoothTransport, connectTimeoutMs = 8000): Promise<WebBluetoothTransport> {
+  const device = lost.device;
+  if (!device) return Promise.reject(new Error("No device to reconnect to"));
+  return connectDevice(device, connectTimeoutMs);
 }

@@ -30,7 +30,7 @@ import { CutterCancelledError, RegmarkNotFoundError } from "./lib/cutter/protoco
 import { CutterSession, type CutCheckpoint, type CutJob, type CutPhase, type ManualJog } from "./lib/cutter/session";
 import type { CutMaterial } from "./lib/cutter/materials";
 import { TransportClosedError, type LoggingTransport } from "./lib/cutter/transport";
-import { reconnectBleCutter, requestBleCutter, webBluetoothSupported, WebBluetoothTransport } from "./lib/cutter/webBluetoothTransport";
+import { reconnectBleCutter, reconnectLostBleCutter, requestBleCutter, webBluetoothSupported, WebBluetoothTransport } from "./lib/cutter/webBluetoothTransport";
 import { identifyBluetoothModel, reconnectBluetoothCutter, requestBluetoothCutter, webSerialSupported, WebSerialTransport } from "./lib/cutter/webSerialTransport";
 import { reconnectUsbCutter, requestUsbCutter, webUsbSupported, WebUsbTransport } from "./lib/cutter/webUsbTransport";
 
@@ -55,6 +55,7 @@ interface CutterUiState {
   jogStepMm: 1 | 5;
   busyOp: boolean; // Home button or raw diagnostics command in progress
   connectionLost: boolean; // set when the link dropped mid-job (as opposed to the user pressing Abort)
+  reconnecting: string | null; // text while the app is trying to get a dropped Bluetooth link back
   resume: ResumeInfo | null; // a cut that stopped part-way and can carry on
 }
 
@@ -175,7 +176,7 @@ const state: AppState = {
   lastPlacements: [],
   studio3: null,
   studio3Status: null,
-  cutter: { session: null, connecting: false, job: null, statusText: null, error: null, log: null, manualRetryKind: null, manualRetryDryRun: false, jog: null, jogStepMm: 1, busyOp: false, connectionLost: false, resume: null },
+  cutter: { session: null, connecting: false, job: null, statusText: null, error: null, log: null, manualRetryKind: null, manualRetryDryRun: false, jog: null, jogStepMm: 1, busyOp: false, connectionLost: false, reconnecting: null, resume: null },
 };
 
 // Saves the sheet in the browser shortly after each change (see "autosave" near the end).
@@ -2290,6 +2291,7 @@ function renderCutter() {
   if (!supported) cutterStatusEl.textContent = "Requires Chrome or Edge on desktop";
   else if (c.connecting) cutterStatusEl.textContent = "Connecting…";
   else if (c.statusText) cutterStatusEl.textContent = c.statusText;
+  else if (c.reconnecting) cutterStatusEl.textContent = c.reconnecting;
   else if (c.session) cutterStatusEl.textContent = `${c.session.label} · ${link === "usb" ? "USB" : "Bluetooth"} · ${c.session.firmware}`;
   else cutterStatusEl.textContent = "Not connected";
 
@@ -2395,8 +2397,25 @@ function openCutterDialog() {
   cutterDialog.showModal();
 }
 
+/** Starts a session over a connected Bluetooth LE link (null if the browser can't tell which cutter it is). */
+async function openBleSession(transport: WebBluetoothTransport): Promise<CutterSession | null> {
+  const provisional = provisionalBluetoothModel();
+  if (!provisional) {
+    await transport.close();
+    return null;
+  }
+  transport.onLost = () => onBluetoothLost(transport);
+  return CutterSession.openAndIdentify(
+    transport,
+    withDiagnosticOverrides(provisional),
+    (fw, log) => withDiagnosticOverrides(identifyBluetoothModel(fw, log, transport.deviceName)),
+    { onLog: (log) => (state.cutter.log = log) }
+  );
+}
+
 async function connectCutter(link: CutterLink) {
   const c = state.cutter;
+  stopAutoReconnect(); // connecting by hand takes over
   c.connecting = true;
   c.error = null;
   c.statusText = null;
@@ -2409,17 +2428,7 @@ async function connectCutter(link: CutterLink) {
       if (conn) session = await CutterSession.open(conn.transport, withDiagnosticOverrides(conn.model), { onLog: (log) => (c.log = log) });
     } else if (!BT_SERIAL) {
       const transport = (await reconnectBleCutter()) ?? (await requestBleCutter());
-      const provisional = provisionalBluetoothModel();
-      if (transport && !provisional) await transport.close();
-      if (transport && provisional) {
-        transport.onLost = () => onBluetoothLost(transport);
-        session = await CutterSession.openAndIdentify(
-          transport,
-          withDiagnosticOverrides(provisional),
-          (fw, log) => withDiagnosticOverrides(identifyBluetoothModel(fw, log, transport.deviceName)),
-          { onLog: (log) => (c.log = log) }
-        );
-      }
+      session = transport ? await openBleSession(transport) : null;
     } else {
       const params = new URLSearchParams(location.search);
       const serviceOverride = params.get("btService")?.toLowerCase() || null;
@@ -2981,6 +2990,55 @@ if (webUsbSupported()) {
   });
 }
 
+// After a drop the app keeps trying to connect to the same cutter, so switching it back on (or coming
+// back in range) is enough. A cut that was under way is not restarted: Resume cut stays a button.
+const RECONNECT_EVERY_MS = 4000;
+const RECONNECT_GIVE_UP_MS = 3 * 60_000;
+let reconnectRun = 0; // a new number cancels the loop that holds the old one
+
+function stopAutoReconnect() {
+  reconnectRun++;
+  state.cutter.reconnecting = null;
+}
+
+async function autoReconnect(lost: WebBluetoothTransport) {
+  const c = state.cutter;
+  const run = ++reconnectRun;
+  const until = Date.now() + RECONNECT_GIVE_UP_MS;
+  const cancelled = () => run !== reconnectRun || !!c.session || c.connecting;
+  let tries = 0;
+  while (!cancelled() && Date.now() < until) {
+    tries++;
+    c.reconnecting = `Reconnecting to the cutter (try ${tries}): switch it on and keep it close.`;
+    renderCutter();
+    try {
+      const transport = await reconnectLostBleCutter(lost);
+      if (cancelled()) {
+        await transport.close();
+        return;
+      }
+      const session = await openBleSession(transport);
+      if (cancelled() || !session) {
+        await session?.close();
+        break;
+      }
+      c.session = session;
+      c.reconnecting = null;
+      c.error = null;
+      c.statusText = null;
+      renderCutter();
+      return;
+    } catch {
+      await new Promise((r) => setTimeout(r, RECONNECT_EVERY_MS));
+    }
+  }
+  if (run === reconnectRun) {
+    c.reconnecting = null;
+    if (!c.session) c.error = "Couldn't get the cutter back. Switch it on and tap Connect.";
+    renderCutter();
+  }
+}
+
 function onBluetoothLost(transport: WebBluetoothTransport) {
   const session = state.cutter.session;
   if (!session || session.transport !== transport) return;
@@ -2991,6 +3049,7 @@ function onBluetoothLost(transport: WebBluetoothTransport) {
   state.cutter.error = "Lost the Bluetooth connection to the cutter (turned off or out of range).";
   void session.close();
   renderCutter();
+  void autoReconnect(transport);
 }
 
 if (webSerialSupported()) {
